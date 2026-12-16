@@ -141,6 +141,25 @@ describe('public sign-in action', () => {
     expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
+  it('never resolves an account that registered itself, only seeded fixture personas', async () => {
+    // Self-registered accounts carry the same pickable roles but are not fixtures —
+    // the audit probe: the picker must not hand out their sessions by id.
+    const reviewer = await registerDemoUser('Jordan Reviewer', 'reviewer');
+    const recruiter = await registerDemoUser('Alex Rivera', 'recruiter');
+    // A fixture persona as the provisioner seeds it: the only kind the picker offers.
+    const { rows } = await pool.query(`INSERT INTO users (email_hmac, role, created_at, updated_at)
+      VALUES ('fixture-persona-1', 'candidate', now(), now()) RETURNING id::int AS id`);
+    await pool.query('INSERT INTO rr20_demo_profiles (user_id, display_name, fixture) VALUES ($1, $2, true)', [rows[0].id, 'Seed Reviewer 7']);
+    expect(await redirected(signInAction(form({ existingUserId: String(reviewer) }))))
+      .toBe(errorUrl('/signin', 'Unknown account'));
+    expect(await redirected(signInAction(form({ existingUserId: String(recruiter) }))))
+      .toBe(errorUrl('/signin', 'Unknown account'));
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
+    // The seeded persona still resolves and signs in.
+    expect(await redirected(signInAction(form({ existingUserId: String(rows[0].id) })))).toBe('/');
+    expect(jar.get(SESSION_COOKIE)).toBe(sessionValue(rows[0].id));
+  });
+
   it('signs the owner in only with the configured token, never a wrong or empty one', async () => {
     const owner = await seedModerator('Sam Moderator', true);
     expect(await redirected(signInAction(form({ ownerToken: 'wrong' }))))
@@ -157,6 +176,39 @@ describe('public sign-in action', () => {
     cookie(reviewer);
     await redirected(signOutAction());
     expect(jar.has(SESSION_COOKIE)).toBe(false);
+  });
+});
+
+describe('the post-sign-in destination (RR-10 review CTA)', () => {
+  it('persona pick, sign-up, owner token, and Clerk registration all honor a same-site ?next=', async () => {
+    // A fixture persona as the provisioner seeds it: the only kind the picker offers.
+    const { rows } = await pool.query(`INSERT INTO users (clerk_user_id, email_hmac, role, created_at, updated_at)
+      VALUES ('fixture-persona-1', 'fixture-hmac-1', 'candidate', now(), now()) RETURNING id::int AS id`);
+    await pool.query('INSERT INTO rr20_demo_profiles (user_id, display_name, fixture) VALUES ($1, $2, true)', [rows[0].id, 'Seed Reviewer 7']);
+    expect(await redirected(signInAction(form({ existingUserId: String(rows[0].id), next: '/submit?kind=review&key=jane-doe' }))))
+      .toBe('/submit?kind=review&key=jane-doe');
+    expect(await redirected(signInAction(form({ displayName: 'Jordan Reviewer', role: 'reviewer', next: '/profile' })))).toBe('/profile');
+    await seedModerator('Sam Moderator', true);
+    expect(await redirected(signInAction(form({ ownerToken: 'owner-token-1', next: '/moderate' })))).toBe('/moderate');
+    // Real Clerk registration carries the same destination through its own panel.
+    process.env.CLERK_PUBLISHABLE_KEY = 'pk_test_rr7_slice';
+    process.env.CLERK_SECRET_KEY = 'sk_test_rr7_slice';
+    clerk.sessionUserId = 'user_jordan';
+    expect(await redirected(registerClerkUserAction(form({ role: 'reviewer', next: '/submit' })))).toBe('/submit');
+    delete process.env.CLERK_PUBLISHABLE_KEY;
+    delete process.env.CLERK_SECRET_KEY;
+    clerk.sessionUserId = null;
+  });
+
+  it('refuses every off-site or malformed destination, falling back to the home page', async () => {
+    for (const [index, evil] of ['https://evil.com/x', 'http://evil.com', '//evil.com', '\\evil.com', '/\\evil', 'javascript:alert(1)', '  /submit  ', ''].entries()) {
+      expect(await redirected(signInAction(form({ displayName: `Jordan ${index}`, role: 'reviewer', next: evil })))).toBe('/');
+    }
+  });
+
+  it('preserves a sanitized destination across a failed sign-in attempt', async () => {
+    const url = await redirected(signInAction(form({ displayName: 'Jordan Reviewer', role: 'moderator', next: '/submit?kind=review&key=jane-doe' })));
+    expect(url).toBe('/signin?next=%2Fsubmit%3Fkind%3Dreview%26key%3Djane-doe&error=Public%20sign-up%20offers%20reviewer%20or%20recruiter%20only');
   });
 });
 
@@ -179,7 +231,7 @@ describe('moderation actions gate on the owner identity', () => {
     cookie(reviewer);
     for (const [name, action] of Object.entries(moderationActions)) {
       const path = name === 'bulk-import' || name === 'approve a batch' ? '/moderate/bulk' : '/moderate';
-      expect(await redirected(action('1')), `${name}: reviewer`).toBe(errorUrl(path, 'Only the demo owner can moderate'));
+      expect(await redirected(action('1')), `${name}: reviewer`).toBe(errorUrl(path, 'Only the owner can moderate'));
     }
   });
 
@@ -187,7 +239,7 @@ describe('moderation actions gate on the owner identity', () => {
     const recruiter = await registerDemoUser('Alex Rivera', 'recruiter');
     cookie(recruiter);
     expect(await redirected(moderateReviewAction(form({ reviewId: '1', decision: 'approve' }))))
-      .toBe(errorUrl('/moderate', 'Only the demo owner can moderate'));
+      .toBe(errorUrl('/moderate', 'Only the owner can moderate'));
   });
 
   it('refuses a moderator database role without the owner marker', async () => {
@@ -195,7 +247,7 @@ describe('moderation actions gate on the owner identity', () => {
     cookie(moderatorWithoutMarker);
     for (const [name, action] of Object.entries(moderationActions)) {
       const path = name === 'bulk-import' || name === 'approve a batch' ? '/moderate/bulk' : '/moderate';
-      expect(await redirected(action('1')), `${name}: role without marker`).toBe(errorUrl(path, 'Only the demo owner can moderate'));
+      expect(await redirected(action('1')), `${name}: role without marker`).toBe(errorUrl(path, 'Only the owner can moderate'));
     }
   });
 
@@ -373,13 +425,13 @@ describe('RR-9 intake actions', () => {
       jar.clear();
       expect(await redirected(action('1')), `${name}: no session`).toBe(errorUrl('/moderate/feedback', 'Sign in first'));
       cookie(reviewer);
-      expect(await redirected(action('1')), `${name}: reviewer`).toBe(errorUrl('/moderate/feedback', 'Only the demo owner can moderate'));
+      expect(await redirected(action('1')), `${name}: reviewer`).toBe(errorUrl('/moderate/feedback', 'Only the owner can moderate'));
       jar.clear();
       cookie(recruiter);
-      expect(await redirected(action('1')), `${name}: recruiter`).toBe(errorUrl('/moderate/feedback', 'Only the demo owner can moderate'));
+      expect(await redirected(action('1')), `${name}: recruiter`).toBe(errorUrl('/moderate/feedback', 'Only the owner can moderate'));
       jar.clear();
       cookie(impostor);
-      expect(await redirected(action('1')), `${name}: role without marker`).toBe(errorUrl('/moderate/feedback', 'Only the demo owner can moderate'));
+      expect(await redirected(action('1')), `${name}: role without marker`).toBe(errorUrl('/moderate/feedback', 'Only the owner can moderate'));
     }
 
     const owner = await seedModerator('Sam Moderator', true);
@@ -424,6 +476,10 @@ describe('clerk mode at the action boundary', () => {
     delete process.env.CLERK_PUBLISHABLE_KEY;
     delete process.env.CLERK_SECRET_KEY;
     delete process.env.CLERK_OWNER_USER_ID;
+    // Tests in this describe may flip the demo picker on to probe it; never leak that.
+    delete process.env.RR20_DEMO_AUTH;
+    delete process.env.RR20_DEMO_AUTH_SECRET;
+    delete process.env.RR20_DEMO_MODERATOR_TOKEN;
   });
 
   it('refuses the fake sign-in form, and never mints a session or account', async () => {
@@ -436,21 +492,13 @@ describe('clerk mode at the action boundary', () => {
     expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
-  it('sign-out in clerk mode only redirects; the cookie is Clerk business, not ours', async () => {
+  it('sign-out always drops the demo cookie; a Clerk session is cleared by Clerk\u2019s own button, not by us', async () => {
     jar.set(SESSION_COOKIE, 'leftover-demo-cookie');
     expect(await redirected(signOutAction())).toBe('/');
-    expect(jar.get(SESSION_COOKIE)).toBe('leftover-demo-cookie');
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
-  it('refuses clerk registration while demo mode is active, or with no session, a bad role, no LinkedIn, or a provider failure', async () => {
-    // Demo wins precedence over clerk keys, so the clerk-only action stays closed there.
-    process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 'rr20-test-secret';
-    expect(await redirected(registerClerkUserAction(form({ role: 'reviewer' }))))
-      .toBe(errorUrl('/signin', 'Clerk sign-in is not active in this mode'));
-    delete process.env.RR20_DEMO_AUTH;
-    delete process.env.RR20_DEMO_AUTH_SECRET;
-
+  it('refuses clerk registration with no session, a bad role, no LinkedIn, or a provider failure', async () => {
     expect(await redirected(registerClerkUserAction(form({ role: 'reviewer' }))))
       .toBe(errorUrl('/signin', 'Sign in with Clerk first'));
 
@@ -478,6 +526,13 @@ describe('clerk mode at the action boundary', () => {
     // Registering again resolves to the same account instead of creating a second one.
     expect(await redirected(registerClerkUserAction(form({ role: 'recruiter' })))).toBe('/');
     expect((await pool.query('SELECT count(*)::int AS count FROM users')).rows[0].count).toBe(1);
+    // The audit probe: even with the demo picker switched on, that Clerk-registered
+    // account — a real candidate, not a seeded fixture — is unreachable by id.
+    process.env.RR20_DEMO_AUTH = 'enabled';
+    process.env.RR20_DEMO_AUTH_SECRET = 'rr20-test-secret';
+    expect(await redirected(signInAction(form({ existingUserId: String(row.id) }))))
+      .toBe(errorUrl('/signin', 'Unknown account'));
+    expect(jar.has(SESSION_COOKIE)).toBe(false);
   });
 
   it('never lets the configured owner be re-registered as a lesser role', async () => {
@@ -508,12 +563,12 @@ describe('clerk mode at the action boundary', () => {
       VALUES ('user_impostor', 'hmac-impostor', 'moderator', now(), now())`);
     clerk.sessionUserId = 'user_impostor';
     expect(await redirected(moderateReviewAction(form({ reviewId: String(reviewId), decision: 'approve' }))))
-      .toBe(errorUrl('/moderate', 'Only the configured owner can moderate'));
+      .toBe(errorUrl('/moderate', 'Only the owner can moderate'));
 
     // The registered reviewer cannot moderate either.
     clerk.sessionUserId = 'user_reviewer';
     expect(await redirected(moderateReviewAction(form({ reviewId: String(reviewId), decision: 'approve' }))))
-      .toBe(errorUrl('/moderate', 'Only the configured owner can moderate'));
+      .toBe(errorUrl('/moderate', 'Only the owner can moderate'));
 
     // The configured owner maps lazily to the protected moderator identity and approves.
     clerk.sessionUserId = 'user_owner';
@@ -552,9 +607,9 @@ describe('clerk mode at the action boundary', () => {
       VALUES ('user_reviewer', 'hmac-reviewer', 'candidate', now(), now())`);
     clerk.sessionUserId = 'user_reviewer';
     expect(await redirected(decideIntakeAction(form({ requestId: String(requestId), decision: 'resolve' }))))
-      .toBe(errorUrl('/moderate/feedback', 'Only the configured owner can moderate'));
+      .toBe(errorUrl('/moderate/feedback', 'Only the owner can moderate'));
     expect(await redirected(purgeIntakeAction(form({ requestId: String(requestId) }))))
-      .toBe(errorUrl('/moderate/feedback', 'Only the configured owner can moderate'));
+      .toBe(errorUrl('/moderate/feedback', 'Only the owner can moderate'));
 
     clerk.sessionUserId = 'user_owner';
     expect(await redirected(decideIntakeAction(form({ requestId: String(requestId), decision: 'resolve' }))))
