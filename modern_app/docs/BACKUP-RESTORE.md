@@ -75,11 +75,12 @@ captured delta, and replaying it is idempotent, so earlier is safe.
 ## 3. Capture the moderation delta
 
 The store logs every moderation mutation: per-review decisions
-(`rr8_moderation_decisions`), quarantines and lifts (`rr8_quarantines`), and
-audit events including the `permanent_delete` tombstones that hard deletes write
-(`rr8_audit_actions`). Those tables live in the same database the backup came
-from, so after a disaster they are gone too — unless the delta since the backup
-was shipped off-box.
+(`rr8_moderation_decisions`), per-response decisions on recruiter replies
+(`rr8_reply_decisions`, since RR-15), quarantines and lifts (`rr8_quarantines`),
+and audit events including the `permanent_delete` tombstones that hard deletes
+write (`rr8_audit_actions`). Those tables live in the same database the backup
+came from, so after a disaster they are gone too — unless the delta since the
+backup was shipped off-box.
 
 ```bash
 DATABASE_URL=<live database> npx tsx scripts/capture-moderation-log.ts \
@@ -145,7 +146,10 @@ DATABASE_URL=<new empty database> npx tsx scripts/replay-moderation-log.ts \
 `replay-moderation-log` applies in one transaction: the captured log rows are
 inserted verbatim (original ids and timestamps, so the restored database ends
 with the same moderation history as the live one, and id sequences are advanced
-past them), then the logged effects are re-applied in the order they happened —
+past them — including rr8_replies' sequence past the largest reply id the
+captured decisions reference, so a response written after the restore can never
+inherit the logged history of a post-backup reply the restore did not bring
+back), then the logged effects are re-applied in the order they happened —
 `permanent_delete` tombstones delete the review again, decisions set each review
 to its decided status, and a quarantine that started **after** the capture's
 `--since` demotes the user's approved reviews to pending. A quarantine captured
@@ -159,10 +163,11 @@ records the delta's sha256, so replaying the same file twice refuses. The same
 transaction clears the `rr_restore_pending` marker.
 
 **What a restore does not bring back (RPO):** everything committed after the
-backup snapshot is reverted — new reviews, edits, bulk imports, new users.
-Moderation is not lost: removals, approvals, quarantines, lifts and hard deletes
-are replayed from the off-box delta. If the delta was never shipped off-box, the
-backup point is the state, including any review deleted after it.
+backup snapshot is reverted — new reviews, edits, bulk imports, new users, new
+recruiter responses. Moderation is not lost: removals, approvals, quarantines,
+lifts and hard deletes are replayed from the off-box delta. If the delta was
+never shipped off-box, the backup point is the state, including any review
+deleted after it.
 
 ## 5. Verify
 

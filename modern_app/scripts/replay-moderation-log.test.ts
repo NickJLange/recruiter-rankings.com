@@ -16,7 +16,9 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import pg from 'pg';
 import { insertRecruiter, pool, resetDb } from '../src/test/db';
 import { moderate, permanentlyDelete, submit, type Actor } from '../rr8/reviews';
+import { moderateReply, submitReply } from '../rr8/replies';
 import { quarantine, liftQuarantine } from '../rr8/quarantine';
+import { replaySha256 } from './replay-moderation-log';
 import type { ModerationLogCapture } from './capture-moderation-log';
 
 const run = promisify(execFile);
@@ -92,7 +94,7 @@ beforeAll(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'rr11-replay-'));
   // The live store needs the schema too (a standalone run of this file must not
   // depend on other files having applied it).
-  await pool.query('DROP TABLE IF EXISTS rr8_submissions, rr8_moderation_decisions, rr8_metrics, rr8_reviews, rr8_slots, rr8_audit_actions, rr8_quarantines, rr8_import_batches CASCADE');
+  await pool.query('DROP TABLE IF EXISTS rr8_submissions, rr8_moderation_decisions, rr8_metrics, rr8_reviews, rr8_slots, rr8_audit_actions, rr8_quarantines, rr8_import_batches, rr8_replies, rr8_reply_decisions CASCADE');
   await pool.query(await readFile(new URL('../rr8/schema.sql', import.meta.url), 'utf8'));
 }, 120_000);
 
@@ -122,6 +124,10 @@ it('replays a post-backup moderation delta onto a restored store, reproducing th
     await moderate(moderator, r3, 'approve');
     await moderate(moderator, r4, 'approve');
     expect([r1, r2, r3, r4]).toEqual([1, 2, 3, 4]); // ids match the restored mirror
+    // pg timestamps carry microseconds but a JS Date only milliseconds, so a
+    // write in the same millisecond as the backup marker below would slip past
+    // the ms-precise --since and pollute the exact-delta assertions. Keep a gap.
+    await new Promise(resolve => setTimeout(resolve, 5));
 
     const backupAt = (await pool.query('SELECT clock_timestamp() AS t')).rows[0].t as Date;
     // Post-backup mutations on the live store.
@@ -135,8 +141,9 @@ it('replays a post-backup moderation delta onto a restored store, reproducing th
     await spawnCli(captureScript, ['--since', new Date(backupAt).toISOString(), '--out', logPath], testUrl);
     const capture: ModerationLogCapture = JSON.parse(await readFile(logPath, 'utf8'));
     // The capture is exactly the post-backup delta: none of the pre-backup history.
-    expect(capture.schema).toBe('rr11-moderation-log/1');
+    expect(capture.schema).toBe('rr11-moderation-log/2');
     expect(capture.rows.moderationDecisions.map(d => d.id)).toEqual([4, 5]);
+    expect(capture.rows.replyDecisions).toEqual([]);
     expect(capture.rows.quarantines.map(q => q.reason)).toEqual(['rehearsal spam']);
     expect(capture.rows.auditActions.map(a => a.action))
       .toEqual(['permanent_delete', 'quarantine', 'quarantine_lift']);
@@ -148,8 +155,8 @@ it('replays a post-backup moderation delta onto a restored store, reproducing th
     expect(resurrected.rows[0].status).toBe('approved');
 
     const { stdout } = await spawnCli(replayScript, ['--log', logPath, '--actor', '6'], restoreUrl);
-    expect(stdout).toContain('inserted 2 decisions, 1 quarantines, 3 audit actions');
-    expect(stdout).toContain('2 status updates, 1 demotions, 1 deletions');
+    expect(stdout).toContain('inserted 2 decisions, 0 reply decisions, 1 quarantines, 3 audit actions');
+    expect(stdout).toContain('2 status updates, 1 demotions, 1 deletions, 0 reply status updates');
 
     // The restored database now matches the live end state: the removals stayed
     // removed, the approval went through, the hard-deleted review is gone again,
@@ -172,8 +179,8 @@ it('replays a post-backup moderation delta onto a restored store, reproducing th
     expect(provenance.rows).toEqual([
       { notes: { sha256: capture.sha256, log: 'delta.json', since: capture.since,
         capturedFrom: capture.database,
-        inserted: { moderationDecisions: 2, quarantines: 1, auditActions: 3 },
-        effects: { deletions: 1, demotions: 1, statusUpdates: 2 } } },
+        inserted: { moderationDecisions: 2, replyDecisions: 0, quarantines: 1, auditActions: 3 },
+        effects: { deletions: 1, demotions: 1, statusUpdates: 2, replyStatusUpdates: 0 } } },
     ]);
     // The id sequences were advanced past the replayed rows, so the store keeps
     // working after the replay instead of colliding with the inserted ids.
@@ -215,13 +222,13 @@ it('replays an empty delta — a restore with no post-backup mutations — and s
     const emptyPath = join(tempDir, 'empty.json');
     const { stdout: captureOut } = await spawnCli(captureScript,
       ['--since', new Date().toISOString(), '--out', emptyPath], testUrl);
-    expect(captureOut).toContain('0 decisions, 0 quarantines, 0 audit actions');
+    expect(captureOut).toContain('0 decisions, 0 reply decisions, 0 quarantines, 0 audit actions');
     const empty = JSON.parse(await readFile(emptyPath, 'utf8'));
-    expect(empty.rows).toEqual({ moderationDecisions: [], quarantines: [], auditActions: [] });
+    expect(empty.rows).toEqual({ moderationDecisions: [], replyDecisions: [], quarantines: [], auditActions: [] });
 
     const before = await restorePool.query(`SELECT count(*)::int AS count FROM rr8_audit_actions WHERE action = 'restore_replay'`);
     const { stdout } = await spawnCli(replayScript, ['--log', emptyPath, '--actor', '6'], restoreUrl);
-    expect(stdout).toContain('inserted 0 decisions, 0 quarantines, 0 audit actions');
+    expect(stdout).toContain('inserted 0 decisions, 0 reply decisions, 0 quarantines, 0 audit actions');
     expect(stdout).toContain('0 status updates, 0 demotions, 0 deletions');
     const after = await restorePool.query(`SELECT notes FROM rr8_audit_actions WHERE action = 'restore_replay' ORDER BY id`);
     expect(after.rows.length).toBe(before.rows[0].count + 1);
@@ -255,6 +262,9 @@ it('replays a pre-backup quarantine that was lifted after the backup, and gates 
     // public aggregates and sits pending at backup time.
     await quarantine(moderator, candidates[0].userId, 'rehearsal probe');
     expect(reviews).toEqual([1, 2, 3, 4, 5, 6, 7]); // ids match the restored mirror below
+    // Same-millisecond hazard: keep the pre-backup quarantine out of the capture
+    // (pg microseconds vs the ms-precise --since), so the delta stays exact.
+    await new Promise(resolve => setTimeout(resolve, 5));
 
     const backupAt = (await pool.query('SELECT clock_timestamp() AS t')).rows[0].t as Date;
     // AFTER the backup: the quarantine is lifted, review 1 is re-approved, and
@@ -274,7 +284,10 @@ it('replays a pre-backup quarantine that was lifted after the backup, and gates 
     try {
       await liftPool.query(`CREATE TABLE users (id bigint PRIMARY KEY, email_hmac text, role text)`);
       await liftPool.query(`CREATE TABLE recruiters (id bigint PRIMARY KEY, name text, public_slug text, company_id bigint);
-        CREATE TABLE companies (id bigint PRIMARY KEY, name text)`);
+        CREATE TABLE companies (id bigint PRIMARY KEY, name text);
+        CREATE TABLE profile_claims (id bigserial PRIMARY KEY, recruiter_id bigint NOT NULL, user_id bigint NOT NULL,
+          verification_method text NOT NULL, verified_at timestamptz, revoked_at timestamptz,
+          created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
       await liftPool.query(await readFile(new URL('../rr8/schema.sql', import.meta.url), 'utf8'));
       await liftPool.query(`INSERT INTO users (id, email_hmac, role) VALUES
         (1, 'rr8-lift-1', 'candidate'), (2, 'rr8-lift-2', 'candidate'), (3, 'rr8-lift-3', 'candidate'),
@@ -341,7 +354,7 @@ it('replays a pre-backup quarantine that was lifted after the backup, and gates 
       const { stdout } = await spawnCli(replayScript, ['--log', logPath, '--actor', '8'], liftUrl);
       // The quarantine row conflicted with the restored copy and was upserted
       // (its lift columns refreshed) rather than inserted and ignored.
-      expect(stdout).toContain('inserted 1 decisions, 1 quarantines, 2 audit actions');
+      expect(stdout).toContain('inserted 1 decisions, 0 reply decisions, 1 quarantines, 2 audit actions');
       expect(stdout).toContain('re-applied 1 status updates, 0 demotions, 1 deletions');
       expect(stdout).toContain('cleared 1 rr_restore_pending marker(s)');
 
@@ -485,7 +498,7 @@ it('keeps a pre-backup re-approval made under a still-active quarantine, replayi
       // The quarantine row is upserted (lift columns refreshed) but its demotion
       // is NOT re-applied: 0 demotions is the fix under test. The old replay
       // printed 1 demotions and reverted the pre-backup re-approval.
-      expect(stdout).toContain('inserted 0 decisions, 1 quarantines, 2 audit actions');
+      expect(stdout).toContain('inserted 0 decisions, 0 reply decisions, 1 quarantines, 2 audit actions');
       expect(stdout).toContain('re-applied 0 status updates, 0 demotions, 1 deletions');
       expect(stdout).toContain('cleared 1 rr_restore_pending marker(s)');
 
@@ -515,4 +528,209 @@ it('keeps a pre-backup re-approval made under a still-active quarantine, replayi
       await adminClient.query('DROP DATABASE IF EXISTS rr_reapprove_test WITH (FORCE)');
     }
   }, 120_000);
+
+it('replays a post-backup recruiter-response hide and still replays pre-RR-15 /1 logs', async () => {
+  // Live: an approved review carries an APPROVED recruiter response at backup
+  // time; the moderator hides it afterwards. A plain restore resurrects the
+  // response as public — the replay must re-hide it on the copy.
+  await resetDb();
+  const recruiter = await insertRecruiter({ name: 'Synthetic Name', slug: 'RR-0001' });
+  const users = await pool.query(`INSERT INTO users (email_hmac, role, created_at, updated_at)
+    SELECT 'rr8-reply-' || n,
+           CASE WHEN n = 1 THEN 'candidate' WHEN n = 2 THEN 'recruiter' ELSE 'moderator' END, now(), now()
+    FROM generate_series(1, 3) n RETURNING id`);
+  const candidate: Actor = { userId: Number(users.rows[0].id), role: 'candidate' };
+  const moderator: Actor = { userId: Number(users.rows[2].id), role: 'moderator' };
+  await pool.query(`INSERT INTO profile_claims (recruiter_id, user_id, verification_method, verified_at, created_at, updated_at)
+    VALUES ($1, $2, 'li', now(), now(), now())`, [recruiter, Number(users.rows[1].id)]);
+  const review = await submit(candidate, recruiter, score(4));
+  await moderate(moderator, review, 'approve');
+  // RR-15's reply surfaces sit behind the publication threshold, so the live
+  // store needs five distinct approved contributors (ids 4-7 plus the first
+  // candidate, matching the mirror below) before the owner can answer.
+  for (let n = 4; n <= 7; n++) {
+    const extra = await pool.query(`INSERT INTO users (email_hmac, role, created_at, updated_at)
+      VALUES ('rr8-reply-' || $1, 'candidate', now(), now()) RETURNING id`, [n]);
+    const extraReview = await submit({ userId: Number(extra.rows[0].id), role: 'candidate' }, recruiter, score(4));
+    await moderate(moderator, extraReview, 'approve');
+  }
+  const reply = await submitReply({ userId: Number(users.rows[1].id) }, review,
+    'We confirm every milestone in writing.');
+  await moderateReply(moderator, reply, 'approve');
+  expect([review, reply]).toEqual([1, 1]); // ids match the mirrors below
+  // Same-millisecond hazard: keep the pre-backup approval out of the capture
+  // (pg microseconds vs the ms-precise --since), so the delta stays exact.
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const backupAt = (await pool.query('SELECT clock_timestamp() AS t')).rows[0].t as Date;
+  await moderateReply(moderator, reply, 'hide');
+
+  const logPath = join(tempDir, 'reply-delta.json');
+  await spawnCli(captureScript, ['--since', new Date(backupAt).toISOString(), '--out', logPath], testUrl);
+  const capture: ModerationLogCapture = JSON.parse(await readFile(logPath, 'utf8'));
+  // Exactly the post-backup delta: one reply decision (the hide) with its audit
+  // action, and nothing else — the pre-backup approval stays only in the copy.
+  expect(capture.schema).toBe('rr11-moderation-log/2');
+  expect(capture.rows.moderationDecisions).toEqual([]);
+  expect(capture.rows.replyDecisions.map(d => d.id)).toEqual([2]);
+  expect(capture.rows.replyDecisions[0]).toMatchObject(
+    { replyId: reply, moderatorId: moderator.userId, decision: 'hide' });
+  expect(capture.rows.quarantines).toEqual([]);
+  expect(capture.rows.auditActions.map(a => a.action)).toEqual(['reply_hide']);
+
+  // The backup-time state, mirrored with the same ids the live store produced:
+  // five distinct approved contributors (so the listing publishes and the reply
+  // surfaces are open), review 1 approved and the response APPROVED — public,
+  // exactly what a plain restore resurrects.
+  const REPLY_MIRROR = `
+INSERT INTO users (id, email_hmac, role) VALUES
+  (1, 'rr8-reply-1', 'candidate'), (2, 'rr8-reply-2', 'recruiter'), (3, 'rr8-reply-3', 'moderator'),
+  (4, 'rr8-reply-4', 'candidate'), (5, 'rr8-reply-5', 'candidate'),
+  (6, 'rr8-reply-6', 'candidate'), (7, 'rr8-reply-7', 'candidate');
+INSERT INTO recruiters (id, name, public_slug) VALUES (1, 'Synthetic Name', 'RR-0001');
+INSERT INTO profile_claims (recruiter_id, user_id, verification_method, verified_at, created_at, updated_at)
+  VALUES (1, 2, 'li', now() - interval '3 minutes', now() - interval '3 minutes', now() - interval '3 minutes');
+INSERT INTO rr8_slots (id, recruiter_id, contributor_id) OVERRIDING SYSTEM VALUE VALUES
+  (1, 1, 1), (2, 1, 4), (3, 1, 5), (4, 1, 6), (5, 1, 7);
+INSERT INTO rr8_submissions (id, contributor_id) OVERRIDING SYSTEM VALUE VALUES
+  (1, 1), (2, 4), (3, 5), (4, 6), (5, 7);
+INSERT INTO rr8_reviews (id, slot_id, rating, status) OVERRIDING SYSTEM VALUE VALUES
+  (1, 1, 4, 'approved'), (2, 2, 4, 'approved'), (3, 3, 4, 'approved'), (4, 4, 4, 'approved'), (5, 5, 4, 'approved');
+UPDATE rr8_slots SET current_review_id = id;
+INSERT INTO rr8_metrics (review_id, dimension, score) VALUES
+  (1, 'responsiveness', 4), (2, 'responsiveness', 4), (3, 'responsiveness', 4),
+  (4, 'responsiveness', 4), (5, 'responsiveness', 4);
+INSERT INTO rr8_moderation_decisions (id, review_id, moderator_id, decision, decided_at)
+  OVERRIDING SYSTEM VALUE VALUES (1, 1, 3, 'approve', now() - interval '3 minutes');
+INSERT INTO rr8_replies (id, review_id, author_id, body, status)
+  OVERRIDING SYSTEM VALUE VALUES (1, 1, 2, 'We confirm every milestone in writing.', 'approved');
+INSERT INTO rr8_reply_decisions (id, reply_id, moderator_id, decision, decided_at)
+  OVERRIDING SYSTEM VALUE VALUES (1, 1, 3, 'approve', now() - interval '2 minutes');
+SELECT setval(pg_get_serial_sequence('rr8_slots', 'id'), 5),
+       setval(pg_get_serial_sequence('rr8_submissions', 'id'), 5),
+       setval(pg_get_serial_sequence('rr8_reviews', 'id'), 5),
+       setval(pg_get_serial_sequence('rr8_moderation_decisions', 'id'), 1),
+       setval(pg_get_serial_sequence('rr8_replies', 'id'), 1),
+       setval(pg_get_serial_sequence('rr8_reply_decisions', 'id'), 1);`;
+  const createMirror = async (name: string) => {
+    await adminClient.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await adminClient.query(`CREATE DATABASE ${name}`);
+    const url = new URL(testUrl);
+    url.pathname = `/${name}`;
+    const mirrorPool = new pg.Pool({ connectionString: url.toString() });
+    await mirrorPool.query(`CREATE TABLE users (id bigint PRIMARY KEY, email_hmac text, role text)`);
+    await mirrorPool.query(`CREATE TABLE recruiters (id bigint PRIMARY KEY, name text, public_slug text, company_id bigint);
+      CREATE TABLE companies (id bigint PRIMARY KEY, name text);
+      CREATE TABLE profile_claims (id bigserial PRIMARY KEY, recruiter_id bigint NOT NULL, user_id bigint NOT NULL,
+        verification_method text NOT NULL, verified_at timestamptz, revoked_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`);
+    await mirrorPool.query(await readFile(new URL('../rr8/schema.sql', import.meta.url), 'utf8'));
+    await mirrorPool.query(REPLY_MIRROR);
+    return { url, mirrorPool };
+  };
+  // The public response surface, mirroring publishedReplies()'s SQL exactly: the
+  // listing publishes (five distinct approved contributors), the response is
+  // approved on a slot-current approved review, its author is not quarantined,
+  // and the author's claim on the listing is still verified.
+  const publicReplies = (p: pg.Pool) => p.query(`WITH published_listing AS (
+      SELECT s.recruiter_id FROM rr8_slots s
+      JOIN rr8_reviews r ON r.id = s.current_review_id AND r.slot_id = s.id
+      JOIN recruiters rec ON rec.id = s.recruiter_id AND rec.public_slug = 'RR-0001'
+      WHERE r.status = 'approved'
+        AND NOT EXISTS (SELECT 1 FROM rr8_quarantines q
+          WHERE q.user_id = s.contributor_id AND q.lifted_at IS NULL)
+      GROUP BY s.recruiter_id HAVING COUNT(DISTINCT s.contributor_id) >= 5
+    )
+    SELECT rep.body
+    FROM rr8_replies rep
+    JOIN rr8_reviews r ON r.id = rep.review_id AND r.status = 'approved'
+    JOIN rr8_slots s ON s.id = r.slot_id AND s.current_review_id = r.id
+    JOIN published_listing pl ON pl.recruiter_id = s.recruiter_id
+    WHERE rep.status = 'approved'
+      AND NOT EXISTS (SELECT 1 FROM rr8_quarantines q
+        WHERE q.user_id = rep.author_id AND q.lifted_at IS NULL)
+      AND EXISTS (SELECT 1 FROM profile_claims pc
+        WHERE pc.user_id = rep.author_id AND pc.recruiter_id = s.recruiter_id
+          AND pc.verified_at IS NOT NULL AND pc.revoked_at IS NULL)`);
+  const replyState = (p: pg.Pool) =>
+    p.query(`SELECT id::int, review_id::int, author_id::int, status FROM rr8_replies ORDER BY id`);
+  const replyDecisions = (p: pg.Pool) =>
+    p.query(`SELECT id::int, reply_id::int, moderator_id::int, decision FROM rr8_reply_decisions ORDER BY id`);
+
+  // Replay onto the first mirror: the resurrected response is hidden again.
+  const { url: hideUrl, mirrorPool: hidePool } = await createMirror('rr_reply_test');
+  try {
+    expect((await publicReplies(hidePool)).rows)
+      .toEqual([{ body: 'We confirm every milestone in writing.' }]); // the resurrection
+    const { stdout } = await spawnCli(replayScript, ['--log', logPath, '--actor', '3'], hideUrl);
+    expect(stdout).toContain('inserted 0 decisions, 1 reply decisions, 0 quarantines, 1 audit actions');
+    expect(stdout).toContain('re-applied 0 status updates, 0 demotions, 0 deletions, 1 reply status updates');
+    expect((await replyState(hidePool)).rows).toEqual((await replyState(pool)).rows);
+    expect((await replyDecisions(hidePool)).rows).toEqual((await replyDecisions(pool)).rows);
+    expect((await replyState(hidePool)).rows).toEqual([{ id: 1, review_id: 1, author_id: 2, status: 'hidden' }]);
+    expect((await publicReplies(hidePool)).rows).toEqual([]);
+    const provenance = await hidePool.query(`SELECT notes FROM rr8_audit_actions WHERE action = 'restore_replay'`);
+    expect(provenance.rows[0].notes).toMatchObject({
+      inserted: { moderationDecisions: 0, replyDecisions: 1, quarantines: 0, auditActions: 1 },
+      effects: { deletions: 0, demotions: 0, statusUpdates: 0, replyStatusUpdates: 1 },
+    });
+    // The reply-decision sequence was advanced past the replayed row.
+    const next = await hidePool.query(`INSERT INTO rr8_reply_decisions (reply_id, moderator_id, decision)
+      VALUES (1, 3, 'unhide') RETURNING id`);
+    expect(Number(next.rows[0].id)).toBeGreaterThan(2);
+    // The fingerprint covers the reply tables and stays clean on the mirror.
+    const verify = await spawnCli(verifyScript, [], hideUrl);
+    expect(verify.stderr).toContain('no problems');
+  } finally {
+    await hidePool.end();
+    await adminClient.query('DROP DATABASE IF EXISTS rr_reply_test WITH (FORCE)');
+  }
+
+  // Back-compat: a /1 log captured before replies existed replays without the
+  // reply rows — the response stays as the backup had it, the honest limit of a
+  // pre-RR-15 capture (its audit action still replays).
+  const { url: v1Url, mirrorPool: v1Pool } = await createMirror('rr_reply_v1_test');
+  try {
+    const v1 = JSON.parse(await readFile(logPath, 'utf8'));
+    delete v1.rows.replyDecisions;
+    v1.schema = 'rr11-moderation-log/1';
+    v1.sha256 = replaySha256(v1);
+    const v1Path = join(tempDir, 'reply-v1.json');
+    await writeFile(v1Path, JSON.stringify(v1, null, 2) + '\n');
+    const { stdout } = await spawnCli(replayScript, ['--log', v1Path, '--actor', '3'], v1Url);
+    expect(stdout).toContain('inserted 0 decisions, 0 reply decisions, 0 quarantines, 1 audit actions');
+    expect(stdout).toContain('re-applied 0 status updates, 0 demotions, 0 deletions, 0 reply status updates');
+    expect((await replyState(v1Pool)).rows)
+      .toEqual([{ id: 1, review_id: 1, author_id: 2, status: 'approved' }]);
+  } finally {
+    await v1Pool.end();
+    await adminClient.query('DROP DATABASE IF EXISTS rr_reply_v1_test WITH (FORCE)');
+  }
+
+  // The captured decisions can also reference replies created after the backup
+  // point: those replies are not restored (the documented RPO), so their
+  // decisions land as history for a missing subject — rr8_reply_decisions has no
+  // FK by design. Replay must bump rr8_replies' sequence past the largest
+  // captured reply id, or a response written after the restore would reuse the id
+  // and silently inherit the logged decisions of a lost reply.
+  const orphans = JSON.parse(await readFile(logPath, 'utf8')) as ModerationLogCapture;
+  orphans.rows.replyDecisions.push({ id: 3, replyId: 7, moderatorId: moderator.userId, decision: 'hide',
+    decidedAt: new Date().toISOString() });
+  orphans.rows.auditActions.push({ id: 3, action: 'reply_hide', actorId: moderator.userId,
+    subjectType: 'Reply', subjectId: 7, notes: null, createdAt: new Date().toISOString() });
+  orphans.sha256 = replaySha256(orphans);
+  const orphanPath = join(tempDir, 'reply-orphan.json');
+  await writeFile(orphanPath, JSON.stringify(orphans, null, 2) + '\n');
+  const { url: seqUrl, mirrorPool: seqPool } = await createMirror('rr_reply_seq_test');
+  try {
+    await spawnCli(replayScript, ['--log', orphanPath, '--actor', '3'], seqUrl);
+    // Review 2 has no live response (one per review+author), so the probe can
+    // insert there; what matters is only the id the sequence hands out.
+    const next = await seqPool.query(`INSERT INTO rr8_replies (review_id, author_id, body, status)
+      VALUES (2, 2, 'A new response after the restore.', 'pending') RETURNING id`);
+    expect(Number(next.rows[0].id)).toBeGreaterThan(7);
+  } finally {
+    await seqPool.end();
+    await adminClient.query('DROP DATABASE IF EXISTS rr_reply_seq_test WITH (FORCE)');
+  }
+}, 120_000);
 
