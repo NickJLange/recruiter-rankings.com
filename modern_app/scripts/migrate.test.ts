@@ -24,13 +24,19 @@ const scratchUrl = (name: string) => {
 };
 
 // The pre-migration shape: rr20_demo_profiles without the fixture column, seeded
-// personas with a NULL clerk_user_id, one runtime sign-up with a clerk id.
+// personas with a NULL clerk_user_id, one runtime sign-up with a clerk id. Migration
+// 0002 creates rr8_replies against rr8_reviews(id); a database old enough to need
+// migrations has the full review table, so the stub here is only the minimal shape
+// the runner itself needs. The minimal profile_claims stands in for the legacy
+// dump's table: migration 0005 only adds its identity_provider column.
 const OLD_SCHEMA = `
 CREATE TABLE rr8_slots (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE TABLE rr8_reviews (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
 CREATE TABLE users (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   clerk_user_id text UNIQUE, email_hmac text NOT NULL);
 CREATE TABLE rr20_demo_profiles (user_id bigint PRIMARY KEY REFERENCES users(id),
   display_name text NOT NULL);
+CREATE TABLE profile_claims (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
 INSERT INTO users (email_hmac) VALUES ('persona-1'), ('persona-2');
 INSERT INTO rr20_demo_profiles (user_id, display_name) VALUES (1, 'Seed Reviewer 01'), (2, 'Seed Reviewer 02');
 INSERT INTO users (clerk_user_id, email_hmac) VALUES ('demo-user_abc', 'runtime-2');
@@ -87,7 +93,7 @@ it('migrates the deployed preview shape forward: fixture column, flag, ledger, i
   const { client, url } = await createdb(`rr_migrate_apply_${process.pid}`);
   try {
     await client.query(OLD_SCHEMA);
-    expect(await migrate(url)).toBe('migrate: applied 1, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 5, already applied 0');
     const column = await client.query(`SELECT column_name FROM information_schema.columns
       WHERE table_name = 'rr20_demo_profiles' AND column_name = 'fixture'`);
     expect(column.rowCount).toBe(1);
@@ -95,10 +101,27 @@ it('migrates the deployed preview shape forward: fixture column, flag, ledger, i
     expect(flags.rows).toEqual([
       { user_id: 1, fixture: true }, { user_id: 2, fixture: true }, { user_id: 3, fixture: false },
     ]);
+    const replies = await client.query(`SELECT to_regclass('public.rr8_replies') IS NOT NULL AS replies,
+      to_regclass('public.rr8_reply_decisions') IS NOT NULL AS decisions`);
+    expect(replies.rows[0]).toEqual({ replies: true, decisions: true });
+    // 0003 swapped free-text bodies for the fixed kind, 0004 added the reply tokens,
+    // and 0005 added the claim identity provider.
+    const kind = await client.query(`SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'rr8_replies' AND column_name IN ('kind', 'body')`);
+    expect(kind.rows).toEqual([{ column_name: 'kind' }]);
+    expect((await client.query(`SELECT to_regclass('public.rr8_reply_tokens') IS NOT NULL AS tokens`)).rows[0].tokens).toBe(true);
+    expect((await client.query(`SELECT column_name FROM information_schema.columns
+      WHERE table_name = 'profile_claims' AND column_name = 'identity_provider'`)).rowCount).toBe(1);
     const ledger = await client.query('SELECT name FROM rr_schema_migrations');
-    expect(ledger.rows).toEqual([{ name: '0001-rr20-demo-profiles-fixture.sql' }]);
-    expect(await migrate(url)).toBe('migrate: applied 0, already applied 1');
-    expect((await client.query('SELECT name FROM rr_schema_migrations')).rowCount).toBe(1);
+    expect(ledger.rows).toEqual([
+      { name: '0001-rr20-demo-profiles-fixture.sql' },
+      { name: '0002-rr15-recruiter-replies.sql' },
+      { name: '0003-rr15-reply-kind.sql' },
+      { name: '0004-rr8-reply-tokens.sql' },
+      { name: '0005-profile-claims-identity-provider.sql' },
+    ]);
+    expect(await migrate(url)).toBe('migrate: applied 0, already applied 5');
+    expect((await client.query('SELECT name FROM rr_schema_migrations')).rowCount).toBe(5);
   } finally {
     await client.end();
   }
@@ -109,13 +132,27 @@ it('records a current-shape database as baseline without executing anything', as
   try {
     await client.query(OLD_SCHEMA);
     await client.query('ALTER TABLE rr20_demo_profiles ADD COLUMN fixture boolean NOT NULL DEFAULT false');
-    expect(await migrate(url, '--baseline')).toBe('migrate: recorded as applied (baseline) 1, already applied 0');
+    // The current snapshot also carries the reply tables migrations 0002-0004 add and
+    // the claim provider column 0005 adds; minimal stubs stand in for them because
+    // the verify lines check exactly that they exist (0003's checks the kind column
+    // replaced body).
+    await client.query('CREATE TABLE rr8_replies (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, kind text NOT NULL)');
+    await client.query('CREATE TABLE rr8_reply_decisions (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY)');
+    await client.query('CREATE TABLE rr8_reply_tokens (review_id bigint PRIMARY KEY, token text NOT NULL UNIQUE)');
+    await client.query('ALTER TABLE profile_claims ADD COLUMN identity_provider text');
+    expect(await migrate(url, '--baseline')).toBe('migrate: recorded as applied (baseline) 5, already applied 0');
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
-      .toEqual([{ name: '0001-rr20-demo-profiles-fixture.sql' }]);
+      .toEqual([
+        { name: '0001-rr20-demo-profiles-fixture.sql' },
+        { name: '0002-rr15-recruiter-replies.sql' },
+        { name: '0003-rr15-reply-kind.sql' },
+        { name: '0004-rr8-reply-tokens.sql' },
+        { name: '0005-profile-claims-identity-provider.sql' },
+      ]);
     // Nothing executed: the un-flagged runtime account is still the only un-flagged row.
     expect((await client.query('SELECT user_id::int FROM rr20_demo_profiles WHERE NOT fixture')).rows)
       .toEqual([{ user_id: 1 }, { user_id: 2 }, { user_id: 3 }]);
-    expect(await migrate(url)).toBe('migrate: applied 0, already applied 1');
+    expect(await migrate(url)).toBe('migrate: applied 0, already applied 5');
   } finally {
     await client.end();
   }
@@ -137,7 +174,34 @@ it('refuses to baseline a database that still needs the migration, and records n
     expect((await client.query(`SELECT column_name FROM information_schema.columns
       WHERE table_name = 'rr20_demo_profiles' AND column_name = 'fixture'`)).rowCount).toBe(0);
     // The operator path after the refusal is a plain migrate, which applies for real.
-    expect(await migrate(url)).toBe('migrate: applied 1, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 5, already applied 0');
+  } finally {
+    await client.end();
+  }
+});
+
+it('refuses to baseline the reply migration on a database that lacks the reply tables', async () => {
+  // The RR-15 half-current shape: the deployed preview after a plain migrate on an
+  // older snapshot (migration 0001's fixture column present, reply tables absent).
+  // Baselining that database must refuse 0002 fail-closed, and the operator path is
+  // a plain migrate that then applies only 0002.
+  const { client, url } = await createdb(`rr_migrate_baseline_replies_${process.pid}`);
+  try {
+    await client.query(OLD_SCHEMA);
+    await client.query('ALTER TABLE rr20_demo_profiles ADD COLUMN fixture boolean NOT NULL DEFAULT false');
+    const failure = await run(process.execPath, [script, '--baseline'],
+      { env: { ...process.env, DATABASE_URL: url } }).catch(error => error);
+    expect(failure.code).toBe(1);
+    expect(String(failure.stderr)).toContain('baseline refuses to record 0002-rr15-recruiter-replies.sql');
+    expect(String(failure.stderr)).toContain('did not confirm');
+    // 0001 verified and was recorded before the refusal; 0002 was not.
+    expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
+      .toEqual([{ name: '0001-rr20-demo-profiles-fixture.sql' }]);
+    expect((await client.query(`SELECT to_regclass('public.rr8_replies') AS replies`)).rows[0].replies).toBeNull();
+    expect(await migrate(url)).toBe('migrate: applied 4, already applied 1');
+    expect((await client.query(`SELECT to_regclass('public.rr8_replies') IS NOT NULL AS replies,
+      to_regclass('public.rr8_reply_decisions') IS NOT NULL AS decisions`)).rows[0])
+      .toEqual({ replies: true, decisions: true });
   } finally {
     await client.end();
   }
@@ -173,11 +237,17 @@ it('serializes two runners started together: the lock makes exactly one apply', 
       run(process.execPath, [script], options),
     ]);
     expect([first.stdout.trim(), second.stdout.trim()].sort()).toEqual([
-      'migrate: applied 0, already applied 1',
-      'migrate: applied 1, already applied 0',
+      'migrate: applied 0, already applied 5',
+      'migrate: applied 5, already applied 0',
     ]);
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
-      .toEqual([{ name: '0001-rr20-demo-profiles-fixture.sql' }]);
+      .toEqual([
+        { name: '0001-rr20-demo-profiles-fixture.sql' },
+        { name: '0002-rr15-recruiter-replies.sql' },
+        { name: '0003-rr15-reply-kind.sql' },
+        { name: '0004-rr8-reply-tokens.sql' },
+        { name: '0005-profile-claims-identity-provider.sql' },
+      ]);
   } finally {
     await client.end();
   }
@@ -200,9 +270,9 @@ INSERT INTO no_such_table VALUES (1);`);
       WHERE table_name = 'rr20_demo_profiles' AND column_name = 'rollback_probe'`);
     expect(probe.rowCount).toBe(0);
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows).toEqual([]);
-    // Forward recovery: with the bad file gone, the good migration applies cleanly.
+    // Forward recovery: with the bad file gone, the good migrations apply cleanly.
     await rm(dir, { recursive: true, force: true });
-    expect(await migrate(url)).toBe('migrate: applied 1, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 5, already applied 0');
     expect((await client.query('SELECT fixture FROM rr20_demo_profiles WHERE user_id = 1')).rows[0].fixture).toBe(true);
   } finally {
     await client.end();
