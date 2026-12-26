@@ -156,3 +156,6 @@ keeps its last good build).
    deserves its own ticket: it predates this change and already applies to the
    deployed demo preview, the only instance running this code (no production
    hosting runs it before the coordinated cutover).
+   Resolution (RR-34): the owner approved the upgrade; `next` and
+   `eslint-config-next` moved to the 16.5.3 exact pin, and `npm audit` now
+   reports 0 advisories, so the three leftovers above no longer apply.
