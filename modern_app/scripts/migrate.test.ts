@@ -33,10 +33,14 @@ const scratchUrl = (name: string) => {
 // the runner itself needs. The minimal profile_claims stands in for the legacy
 // dump's table: migration 0005 only adds its identity_provider column. The minimal
 // rr8_metrics carries one timeline_management row, the pre-RR-26 name that
-// migration 0007 renames to expectation_management.
+// migration 0007 renames to expectation_management. The slot and review stubs carry
+// the columns migration 0008 indexes, because the real old snapshot has the full
+// store shape.
 const OLD_SCHEMA = `
-CREATE TABLE rr8_slots (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
-CREATE TABLE rr8_reviews (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+CREATE TABLE rr8_slots (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  current_review_id bigint);
+CREATE TABLE rr8_reviews (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  status text);
 CREATE TABLE rr8_metrics (review_id bigint NOT NULL REFERENCES rr8_reviews(id),
   dimension text NOT NULL CHECK (dimension ~ '^[a-z_]+$'),
   score int NOT NULL CHECK (score BETWEEN 1 AND 5),
@@ -113,7 +117,7 @@ it('migrates the deployed preview shape forward: fixture column, flag, ledger, i
   const { client, url } = await createdb(`rr_migrate_apply_${process.pid}_test`);
   try {
     await client.query(OLD_SCHEMA);
-    expect(await migrate(url)).toBe('migrate: applied 7, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 8, already applied 0');
     const column = await client.query(`SELECT column_name FROM information_schema.columns
       WHERE table_name = 'rr20_demo_profiles' AND column_name = 'fixture'`);
     expect(column.rowCount).toBe(1);
@@ -146,9 +150,10 @@ it('migrates the deployed preview shape forward: fixture column, flag, ledger, i
       { name: '0005-profile-claims-identity-provider.sql' },
       { name: '0006-rr23-cleanup-state.sql' },
       { name: '0007-rr26-expectation-management.sql' },
+      { name: '0008-rr33-aggregate-indexes.sql' },
     ]);
-    expect(await migrate(url)).toBe('migrate: applied 0, already applied 7');
-    expect((await client.query('SELECT name FROM rr_schema_migrations')).rowCount).toBe(7);
+    expect(await migrate(url)).toBe('migrate: applied 0, already applied 8');
+    expect((await client.query('SELECT name FROM rr_schema_migrations')).rowCount).toBe(8);
   } finally {
     await client.end();
   }
@@ -185,7 +190,7 @@ it('refuses 0007 on a pre-RR-26 collision with a clear message, then recovers on
     // The operator resolves the collision — the old-key score is the one to
     // keep — and re-runs: 0007 then applies and renames it in place.
     await client.query(`DELETE FROM rr8_metrics WHERE dimension = 'expectation_management'`);
-    expect(await migrate(url)).toBe('migrate: applied 1, already applied 6');
+    expect(await migrate(url)).toBe('migrate: applied 2, already applied 6');
     expect((await client.query('SELECT dimension, score FROM rr8_metrics')).rows)
       .toEqual([{ dimension: 'expectation_management', score: 4 }]);
   } finally {
@@ -216,7 +221,11 @@ it('records a current-shape database as baseline without executing anything', as
     // the verify line to confirm the database is current.
     await client.query(`UPDATE rr8_metrics SET dimension = 'expectation_management'
       WHERE dimension = 'timeline_management'`);
-    expect(await migrate(url, '--baseline')).toBe('migrate: recorded as applied (baseline) 7, already applied 0');
+    // 0008 indexes the aggregate surfaces; the current shape carries its two
+    // indexes, so the baseline verify line can confirm them.
+    await client.query('CREATE INDEX rr8_slots_current_review_id_idx ON rr8_slots (current_review_id)');
+    await client.query(`CREATE INDEX rr8_reviews_approved_idx ON rr8_reviews (id) WHERE status = 'approved'`);
+    expect(await migrate(url, '--baseline')).toBe('migrate: recorded as applied (baseline) 8, already applied 0');
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
       .toEqual([
         { name: '0001-rr20-demo-profiles-fixture.sql' },
@@ -226,11 +235,12 @@ it('records a current-shape database as baseline without executing anything', as
         { name: '0005-profile-claims-identity-provider.sql' },
         { name: '0006-rr23-cleanup-state.sql' },
         { name: '0007-rr26-expectation-management.sql' },
+        { name: '0008-rr33-aggregate-indexes.sql' },
       ]);
     // Nothing executed: the un-flagged runtime account is still the only un-flagged row.
     expect((await client.query('SELECT user_id::int FROM rr20_demo_profiles WHERE NOT fixture')).rows)
       .toEqual([{ user_id: 1 }, { user_id: 2 }, { user_id: 3 }]);
-    expect(await migrate(url)).toBe('migrate: applied 0, already applied 7');
+    expect(await migrate(url)).toBe('migrate: applied 0, already applied 8');
   } finally {
     await client.end();
   }
@@ -252,7 +262,7 @@ it('refuses to baseline a database that still needs the migration, and records n
     expect((await client.query(`SELECT column_name FROM information_schema.columns
       WHERE table_name = 'rr20_demo_profiles' AND column_name = 'fixture'`)).rowCount).toBe(0);
     // The operator path after the refusal is a plain migrate, which applies for real.
-    expect(await migrate(url)).toBe('migrate: applied 7, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 8, already applied 0');
   } finally {
     await client.end();
   }
@@ -276,7 +286,7 @@ it('refuses to baseline the reply migration on a database that lacks the reply t
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
       .toEqual([{ name: '0001-rr20-demo-profiles-fixture.sql' }]);
     expect((await client.query(`SELECT to_regclass('public.rr8_replies') AS replies`)).rows[0].replies).toBeNull();
-    expect(await migrate(url)).toBe('migrate: applied 6, already applied 1');
+    expect(await migrate(url)).toBe('migrate: applied 7, already applied 1');
     expect((await client.query(`SELECT to_regclass('public.rr8_replies') IS NOT NULL AS replies,
       to_regclass('public.rr8_reply_decisions') IS NOT NULL AS decisions`)).rows[0])
       .toEqual({ replies: true, decisions: true });
@@ -315,8 +325,8 @@ it('serializes two runners started together: the lock makes exactly one apply', 
       run(process.execPath, [script], options),
     ]);
     expect([first.stdout.trim(), second.stdout.trim()].sort()).toEqual([
-      'migrate: applied 0, already applied 7',
-      'migrate: applied 7, already applied 0',
+      'migrate: applied 0, already applied 8',
+      'migrate: applied 8, already applied 0',
     ]);
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows)
       .toEqual([
@@ -327,6 +337,7 @@ it('serializes two runners started together: the lock makes exactly one apply', 
         { name: '0005-profile-claims-identity-provider.sql' },
         { name: '0006-rr23-cleanup-state.sql' },
         { name: '0007-rr26-expectation-management.sql' },
+        { name: '0008-rr33-aggregate-indexes.sql' },
       ]);
   } finally {
     await client.end();
@@ -352,7 +363,7 @@ INSERT INTO no_such_table VALUES (1);`);
     expect((await client.query('SELECT name FROM rr_schema_migrations')).rows).toEqual([]);
     // Forward recovery: with the bad file gone, the good migrations apply cleanly.
     await rm(dir, { recursive: true, force: true });
-    expect(await migrate(url)).toBe('migrate: applied 7, already applied 0');
+    expect(await migrate(url)).toBe('migrate: applied 8, already applied 0');
     expect((await client.query('SELECT fixture FROM rr20_demo_profiles WHERE user_id = 1')).rows[0].fixture).toBe(true);
   } finally {
     await client.end();

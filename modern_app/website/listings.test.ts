@@ -529,6 +529,43 @@ describe('profile context and listing options (RR-29)', () => {
     ] });
   });
 
+  it('shows each roster entry the score that recruiter\'s own profile shows (4A)', async () => {
+    // 4A: the roster now draws its scores from one store-wide aggregate pass
+    // instead of one listing query per row, so the pin that matters is equality
+    // with the profile — the same numbers, not close ones. Two recruiters at one
+    // firm, rated by the same people with varied scores: one publishes (five
+    // distinct approved contributors, average 4.2), the other stays below the
+    // threshold (four contributors) and shows its name only, here and on its
+    // profile alike.
+    await insertRecruiter({ name: 'Publishes', slug: 'publishes', companyId: firmId });
+    await insertRecruiter({ name: 'Below Threshold', slug: 'below-threshold', companyId: firmId });
+    const idFor = async (slug: string) => {
+      const { rows } = await pool.query('SELECT id::int AS id FROM recruiters WHERE public_slug = $1', [slug]);
+      return Number(rows[0].id);
+    };
+    const publishesId = await idFor('publishes');
+    const belowId = await idFor('below-threshold');
+    for (const [index, rating] of [5, 4, 3, 5, 4].entries()) {
+      const id = await submit(candidates[index], publishesId, score(rating));
+      await moderate(moderator, id, 'approve');
+    }
+    for (const [index, rating] of [5, 4, 3, 2].entries()) {
+      const id = await submit(candidates[index], belowId, score(rating));
+      await moderate(moderator, id, 'approve');
+    }
+    const publishesProfile = await publicRecruiterProfile('publishes');
+    const belowProfile = await publicRecruiterProfile('below-threshold');
+    // The independent expectations: 21/5 publishes as 4.2 over five people; the
+    // four-contributor profile carries no numbers at all.
+    expect(publishesProfile?.average).toBeCloseTo(4.2, 10);
+    expect(publishesProfile?.count).toBe(5);
+    expect('average' in (belowProfile ?? {})).toBe(false);
+    expect(await rosterContext(firmId)).toEqual({ type: 'roster', total: 2, recruiters: [
+      { slug: 'below-threshold', name: 'Below Threshold' },
+      { slug: 'publishes', name: 'Publishes', average: publishesProfile?.average, count: publishesProfile?.count },
+    ] });
+  });
+
   it('offers every public recruiter and firm as a pick target', async () => {
     await insertRecruiter({ name: 'Picked One', slug: 'picked-one', companyId: firmId });
     // Ordered by name: "Picked One" < "Synthetic Firm" < "Synthetic Name".

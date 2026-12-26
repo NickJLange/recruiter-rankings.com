@@ -15,13 +15,17 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   const { id } = await params;
   const query = await searchParams;
   if (!/^[1-9]\d{0,14}$/.test(id) || !Number.isSafeInteger(Number(id))) notFound();
-  const profile = await publicFirmProfile(Number(id));
+  // The firm profile, its trend, the session and the roster are independent reads;
+  // fetch them in one round instead of four in sequence.
+  const [profile, trend, user, context] = await Promise.all([
+    publicFirmProfile(Number(id)),
+    quarterlyTrend('firm', Number(id)),
+    resolveAppSession(),
+    // RR-30 Profile Context: the firm's listed roster, each recruiter linked with
+    // its own published score.
+    rosterContext(Number(id)),
+  ]);
   if (!profile) notFound();
-  const trend = await quarterlyTrend('firm', Number(id));
-  const user = await resolveAppSession();
-  // RR-30 Profile Context: the firm's listed roster, each recruiter linked with
-  // its own published score.
-  const context = await rosterContext(Number(id));
   return <>
     {query.error && <div className="banner error">{query.error}</div>}
     {query.submitted === '1' && !query.error && <div className="banner success">Thanks — your review is pending moderation.</div>}

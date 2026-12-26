@@ -18,6 +18,10 @@ CREATE INDEX ON rr8_submissions (contributor_id, submitted_at);
 -- The quarantine and moderation paths filter slots by contributor (RR-19 demotion,
 -- RR-22 audit finding): an index keeps those lookups off a sequential scan.
 CREATE INDEX ON rr8_slots (contributor_id);
+-- 4A (RR-33): the public aggregate surfaces join each slot's current review;
+-- the index keeps that join off a sequential scan. The twin approved-reviews index
+-- below is migration 0008's effect, present at schema head.
+CREATE INDEX rr8_slots_current_review_id_idx ON rr8_slots (current_review_id);
 CREATE TABLE rr8_reviews (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   slot_id bigint NOT NULL REFERENCES rr8_slots(id),
@@ -28,6 +32,9 @@ CREATE TABLE rr8_reviews (
 ALTER TABLE rr8_slots ADD CONSTRAINT rr8_current_review_fk
   FOREIGN KEY (current_review_id, id) REFERENCES rr8_reviews(id, slot_id)
   ON DELETE SET NULL (current_review_id);
+-- 4A (RR-33): every eligibility filter starts from the approved current reviews;
+-- a partial index over just those rows keeps the scan small at any store size.
+CREATE INDEX rr8_reviews_approved_idx ON rr8_reviews (id) WHERE status = 'approved';
 CREATE TABLE rr8_metrics (
   review_id bigint NOT NULL REFERENCES rr8_reviews(id) ON DELETE CASCADE,
   dimension text NOT NULL CHECK (dimension ~ '^[a-z_]+$'),

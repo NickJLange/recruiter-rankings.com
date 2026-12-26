@@ -140,9 +140,18 @@ export async function directoryEntries(filters: DirectoryFilters = {}, page = 1)
       AND ($4 = '' OR lower(COALESCE(c.size_bucket, '')) = lower($4))
       AND $5 IN ('', 'firm')`;
   const args = [f.q, f.company, f.region, f.size, f.kind];
-  const count = await pool.query(`SELECT COUNT(*)::int AS total FROM (${matched}) matched`, args);
-  const { rows } = await pool.query(`SELECT * FROM (${matched}) matched ORDER BY name, kind LIMIT $6 OFFSET $7`,
+  // One query returns the page and its window total in the same pass. A windowed
+  // COUNT over an empty result is simply absent, so an empty page — no matches at
+  // all, or a page past the last — falls back to the count query alone; that keeps
+  // the true total on every page, including the ones with no rows to carry it.
+  const { rows } = await pool.query(
+    `SELECT *, COUNT(*) OVER ()::int AS total FROM (${matched}) matched ORDER BY name, kind LIMIT $6 OFFSET $7`,
     [...args, DIRECTORY_PAGE_SIZE, (pageNo - 1) * DIRECTORY_PAGE_SIZE]);
+  let total = Number(rows[0]?.total ?? 0);
+  if (!rows.length) {
+    const count = await pool.query(`SELECT COUNT(*)::int AS total FROM (${matched}) matched`, args);
+    total = Number(count.rows[0].total);
+  }
   return {
     entries: rows.map((row: Record<string, unknown>) => {
       const aggregate = aggregates.get(`${row.kind}:${row.id}`);
@@ -164,7 +173,7 @@ export async function directoryEntries(filters: DirectoryFilters = {}, page = 1)
     }),
     page: pageNo,
     pageSize: DIRECTORY_PAGE_SIZE,
-    total: Number(count.rows[0].total),
+    total,
   };
 }
 
@@ -214,9 +223,11 @@ export type PublicProfile = {
   meta?: ProfileMeta;
 };
 export async function publicRecruiterProfile(slug: string): Promise<PublicProfile | null> {
-  const profile = await anonymousListing(slug);
+  // The listing and the identity metadata are independent queries; run them together
+  // so a profile page fetches both in one round trip, not two in sequence.
+  const [profile, meta] = await Promise.all([anonymousListing(slug), recruiterMeta(slug)]);
   if (!profile) return null;
-  return { ...profile, meta: await recruiterMeta(slug) ?? undefined };
+  return { ...profile, meta: meta ?? undefined };
 }
 
 export async function publicFirmProfile(id: number): Promise<PublicProfile | null> {
@@ -267,18 +278,28 @@ export async function firmContext(firmId: number): Promise<Extract<ProfileContex
 // recruiter (no public slug) never appears on any public surface, and a
 // below-threshold one appears by name only — the same thresholds everywhere.
 export async function rosterContext(firmId: number): Promise<Extract<ProfileContext, { type: 'roster' }>> {
-  const { rows } = await pool.query(
-    'SELECT public_slug, name, COUNT(*) OVER ()::int AS total FROM recruiters WHERE company_id = $1 AND public_slug IS NOT NULL ORDER BY name LIMIT 50', [firmId]);
-  const recruiters: RosterEntry[] = await Promise.all((rows as Record<string, unknown>[]).map(async row => {
-    const profile = await anonymousListing(String(row.public_slug));
+  // One roster query plus the one store-wide aggregate pass the directory already
+  // shares, instead of one full anonymousListing() query per roster row. The store
+  // publishes a recruiter's average and count on exactly the rows eligibleAggregates()
+  // returns — the same approved/current/not-quarantined rows, the same five-distinct-
+  // contributor gate listing() applies — so a roster card shows the same numbers that
+  // recruiter's own profile shows.
+  const [{ rows }, aggregateList] = await Promise.all([
+    pool.query('SELECT id::int AS id, public_slug, name, COUNT(*) OVER ()::int AS total FROM recruiters WHERE company_id = $1 AND public_slug IS NOT NULL ORDER BY name LIMIT 50', [firmId]),
+    eligibleAggregates(),
+  ]);
+  const aggregates = new Map(aggregateList
+    .filter(aggregate => aggregate.kind === 'recruiter')
+    .map(aggregate => [aggregate.id, aggregate] as const));
+  const recruiters: RosterEntry[] = (rows as Record<string, unknown>[]).map(row => {
+    const aggregate = aggregates.get(Number(row.id));
     return {
       slug: String(row.public_slug),
       name: String(row.name),
-      // The store adds average and count in one breath, so one 'in' check picks
-      // the published member of the union; the quiet rows keep name only.
-      ...(profile && 'average' in profile ? { average: profile.average, count: profile.count } : {}),
+      // A published aggregate carries average and count; the quiet rows keep name only.
+      ...(aggregate ? { average: aggregate.average, count: aggregate.count } : {}),
     };
-  }));
+  });
   // total is the true listed count across all pages, even if the 50-row display cap truncates the roster.
   return { type: 'roster', recruiters, total: Number(rows[0]?.total ?? 0) };
 }

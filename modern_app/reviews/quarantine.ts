@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
 import { UserError } from '../src/lib/user-error';
-import { quarantined, transaction, type Actor } from './reviews';
+import { invalidatePublicAggregates, quarantined, transaction, type Actor } from './reviews';
 
 function audit(client: PoolClient, action: string, actor: Actor, subjectId: number, notes: Record<string, unknown>) {
   return client.query(`INSERT INTO rr8_audit_actions (action, actor_id, subject_type, subject_id, notes)
@@ -15,7 +15,7 @@ export async function quarantine(actor: Actor, userId: number, reason: string): 
   if (actor.role !== 'moderator') throw new UserError('Forbidden');
   const trimmed = reason.trim();
   if (!trimmed) throw new UserError('Reason required');
-  return transaction(async client => {
+  const id = await transaction(async client => {
     const subject = await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
     if (!subject.rowCount) throw new UserError('Not found');
     if (await quarantined(client, userId)) throw new UserError('Already quarantined');
@@ -26,6 +26,10 @@ export async function quarantine(actor: Actor, userId: number, reason: string): 
     await audit(client, 'quarantine', actor, userId, { reason: trimmed, demoted: demoted.rowCount });
     return Number(row.rows[0].id);
   });
+  // Quarantining demotes every approved review of the account, so public aggregates
+  // change here; the next directory read must see the smaller numbers.
+  invalidatePublicAggregates();
+  return id;
 }
 
 export async function liftQuarantine(actor: Actor, userId: number): Promise<void> {
@@ -38,4 +42,7 @@ export async function liftQuarantine(actor: Actor, userId: number): Promise<void
       [actor.userId, userId]);
     await audit(client, 'quarantine_lift', actor, userId, { restored: 'pending moderation approval' });
   });
+  // Lifting republishes nothing on its own (the demoted reviews stay pending), so this
+  // is belt-and-braces symmetry with quarantine: no stale window can outlive the pair.
+  invalidatePublicAggregates();
 }

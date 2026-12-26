@@ -97,6 +97,10 @@ describe('RR-20 end-to-end synthetic workflow', () => {
     // (6) Quarantining the reviewer removes their review from aggregates and blocks new submissions.
     await quarantine(moderator, reviewerUserId, 'reviews look coordinated');
     expect(await publicRecruiterProfile(slug)).not.toHaveProperty('count');
+    // The directory shares one memoized aggregate pass, so the pin that matters:
+    // the quarantined review drops out of the cached surface on the next read,
+    // not a minute later.
+    expect((await directoryEntries()).entries.find(candidate => candidate.key === slug)).not.toHaveProperty('average');
     await expect(submit(reviewer, recruiterId, score(1))).rejects.toThrow('Quarantined');
     expect(await dashboardCounts()).toEqual({ pendingReviews: 1, submissions24h: 5, claimsBacklog: 0, activeQuarantines: 1, hiddenReplies: 0 });
     const queue = await pendingReviews();
@@ -140,6 +144,9 @@ describe('RR-20 end-to-end synthetic workflow', () => {
     // Approving the batch publishes the aggregate again — quarantine still holds Jordan out.
     expect(await approveAllFromBatch(moderator, report.batchId)).toEqual({ approved: 3, skipped: [] });
     expect(await publicRecruiterProfile(slug)).toMatchObject({ count: 7, average: 4, dimensions: { responsiveness: 4 } });
+    // Bulk approval inherits the same invalidation (it moderates row by row through
+    // the store), so the cached directory republishes on the next read too.
+    expect((await directoryEntries()).entries.find(candidate => candidate.key === slug)).toMatchObject({ average: 4, count: 7 });
     // The approval outcome (with skip reasons) persists with the batch like the import report.
     const afterApproval = await batchReport(report.batchId);
     expect(afterApproval.lastApproval).toEqual({ approved: 3, skipped: [] });
@@ -150,6 +157,8 @@ describe('RR-20 end-to-end synthetic workflow', () => {
     await moderate(moderator, published[0].id, 'remove');
     expect((await publishedReviews()).map(review => review.id)).not.toContain(published[0].id);
     expect(await publicRecruiterProfile(slug)).toMatchObject({ count: 6, average: 4 });
+    // The removal reaches the cached directory on the next read as well.
+    expect((await directoryEntries()).entries.find(candidate => candidate.key === slug)).toMatchObject({ average: 4, count: 6 });
     expect((await pendingReviews()).map(review => review.contributorName)).toEqual(['Jordan Reviewer']);
 
     // Re-uploading the identical file is a no-op, and everything is audit-logged.

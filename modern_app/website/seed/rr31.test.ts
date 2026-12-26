@@ -662,12 +662,12 @@ describe('the boot path on a real snapshot', () => {
 
       // 3. The runbook (docs/BACKUP-RESTORE.md §1): the baseline records 0001
       //    and refuses at 0002 on this stale snapshot — the documented refusal —
-      //    then the plain migrate applies 0002-0007 for real, leaving no
+      //    then the plain migrate applies 0002-0008 for real, leaving no
       //    timeline rows behind.
       const refusal = await baseline();
       expect(refusal.code).toBe(1);
       expect(String(refusal.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 6, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 7, already applied 1');
       expect((await scratch.query(`SELECT count(*)::int AS n FROM public.rr8_metrics WHERE dimension = 'timeline_management'`)).rows[0].n).toBe(0);
 
       // 4. The boot after the migrate lands the fixture by itself.
@@ -693,7 +693,7 @@ describe('the boot path on a real snapshot', () => {
       const refusalAgain = await baseline();
       expect(refusalAgain.code).toBe(1);
       expect(String(refusalAgain.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 6, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 7, already applied 1');
       const fourth = await boot();
       expect(fourth).toContain('rr31-fixture: applied the deterministic fixture (9 fixture personas, 15 reviews)');
       expect(await rr31Users()).toBe(9);

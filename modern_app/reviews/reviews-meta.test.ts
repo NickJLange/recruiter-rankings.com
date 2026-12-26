@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { insertCompany, insertRecruiter, pool, resetDb } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
-import { anonymousFirmListing, anonymousListing, edit, eligibleAggregates, moderate, submit, submitFirm, type Actor } from './reviews';
+import { anonymousFirmListing, anonymousListing, edit, eligibleAggregates, invalidatePublicAggregates, moderate, submit, submitFirm, type Actor } from './reviews';
 let recruiter: number;
 let firm: number;
 let candidates: Actor[];
@@ -93,6 +93,10 @@ describe('RR-19 quarantine effect on the public store', () => {
     expect(await eligibleAggregates()).toEqual([{ kind: 'recruiter', id: recruiter, count: 5, average: 4 }]);
     await pool.query(`INSERT INTO rr8_quarantines (user_id, reason, quarantined_by) VALUES ($1, 'test quarantine', $2)`,
       [candidates[0].userId, moderator.userId]);
+    // The insert above writes the quarantine row the way an out-of-band writer would,
+    // bypassing the store's quarantine() — so it must also drop the memoized public
+    // aggregates the way that writer is responsible for doing.
+    invalidatePublicAggregates();
     expect(await anonymousListing('RR-0002')).toEqual(hidden);
     expect(await eligibleAggregates()).toEqual([]);
     await expect(submitFirm(candidates[0], firm, score(3))).rejects.toThrow('Quarantined');
@@ -117,6 +121,9 @@ describe('RR-19 quarantine effect on the public store', () => {
     expect(await anonymousListing('RR-0002')).toEqual(hidden);
     expect(await eligibleAggregates()).toEqual([]);
     await pool.query(`UPDATE rr8_quarantines SET lifted_at = clock_timestamp(), lifted_by = $1 WHERE user_id = $2`, [moderator.userId, candidates[0].userId]);
+    // Raw SQL again: the lift bypasses liftQuarantine(), so it drops the memo the
+    // same way the first out-of-band write above must.
+    invalidatePublicAggregates();
     expect(await anonymousListing('RR-0002')).toEqual({ ...hidden, count: 5, average: 4, dimensions: { ...nullDims, responsiveness: 4 } });
     expect(await eligibleAggregates()).toEqual([{ kind: 'recruiter', id: recruiter, count: 5, average: 4 }]);
   });

@@ -9,10 +9,10 @@
 #
 #   1. drop and recreate rr20_journey_test (always disposable, by name)
 #   2. preview-seed.mjs            — applies the snapshot; the fixture step
-#                                    skips, the snapshot predates 0002-0007
+#                                    skips, the snapshot predates 0002-0008
 #   3. migrate.mjs --baseline     — records 0001, refuses at 0002 (expected;
 #                                    the only accepted failure)
-#   4. migrate.mjs                — applies 0002-0007 for real
+#   4. migrate.mjs                — applies 0002-0008 for real
 #   5. preview-seed.mjs again     — fixture applies now that the store is at head
 #
 # The journey database is its own fixed name: this script never reads
@@ -53,7 +53,7 @@ echo "journey-db: applying the preview snapshot"
 node website/seed/preview-seed.mjs
 
 echo "journey-db: baselining the migration ledger"
-# The committed snapshot predates migrations 0002-0007, so --baseline records
+# The committed snapshot predates migrations 0002-0008, so --baseline records
 # 0001 and then refuses at 0002 — the documented, expected refusal (the plain
 # migrate below applies the rest). Any other failure is a real one.
 baseline_status=0

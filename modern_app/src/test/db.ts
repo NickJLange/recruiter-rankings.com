@@ -1,5 +1,6 @@
 import pool from '@/lib/db';
 import { assertTestDatabaseUrl, guardDestructiveSetup, type TestExecutor } from './db-guard';
+import { invalidatePublicAggregates } from '../../reviews/reviews';
 
 // First line of defense, at import time: the URL must name a *_test database.
 // guardDestructiveSetup (same module) adds the server-side name and marker
@@ -14,6 +15,9 @@ export async function resetDb(executor: TestExecutor = pool) {
     `TRUNCATE takedown_requests, review_metrics, experiences, interactions, recruiters, companies, users
      RESTART IDENTITY CASCADE`
   );
+  // The store memoizes the public aggregates; a test must never inherit the previous
+  // test's numbers, because reseeded rows with the same ids carry different data.
+  invalidatePublicAggregates();
 }
 
 export async function insertCompany(name: string): Promise<number> {

@@ -111,6 +111,7 @@ export async function edit(actor: Actor, id: number, input: Rating): Promise<voi
     await client.query('DELETE FROM rr8_metrics WHERE review_id = $1', [id]);
     await metrics(client, id, input.dimensions);
   });
+  invalidatePublicAggregates();
 }
 export async function moderate(actor: Actor, id: number, action: 'approve' | 'remove'): Promise<void> {
   if (actor.role !== 'moderator') throw new UserError('Forbidden');
@@ -124,6 +125,7 @@ export async function moderate(actor: Actor, id: number, action: 'approve' | 're
     await client.query('INSERT INTO rr8_moderation_decisions (review_id, moderator_id, decision) VALUES ($1, $2, $3)',
       [id, actor.userId, action]);
   });
+  invalidatePublicAggregates();
 }
 export async function permanentlyDelete(actor: Actor, id: number): Promise<void> {
   if (actor.role !== 'moderator') throw new UserError('Forbidden');
@@ -139,6 +141,7 @@ export async function permanentlyDelete(actor: Actor, id: number): Promise<void>
       [actor.userId, id, JSON.stringify({ slot_id: Number(current.id), contributor_id: Number(current.contributor_id) })]);
     await client.query('DELETE FROM rr8_reviews WHERE id = $1', [id]);
   });
+  invalidatePublicAggregates();
 }
 // The publication gate every public surface of a recruiter listing shares: at
 // least five distinct approved current contributors whose accounts are not
@@ -256,6 +259,29 @@ async function listing(kind: Target['kind'], identifier: string | number) {
     : identity;
 }
 
+// 4A (RR-33): the directory, the firm rosters and the pickers all read the same
+// two store-wide aggregations on every request, and each is one full pass over
+// the current approved reviews. A short in-process memo keeps the hot public
+// path from re-running them per page view. The pair is invalidated by every
+// store path that can change what publishes — moderate, edit, permanentlyDelete
+// (reviews.ts), quarantine and liftQuarantine (quarantine.ts; bulk approve
+// inherits it through moderate) — so a moderator decision shows on the next
+// read, not a minute later. The 60s TTL is the safety net for the one case no
+// invalidation can cover: a second process (or an out-of-band SQL change)
+// publishing without telling this one, which can lag public numbers by at most
+// the window. resetDb drops it too (src/test/db.ts), so no test ever sees a
+// previous test's aggregates.
+const PUBLIC_AGGREGATE_CACHE_MS = 60_000;
+let aggregateCache: { at: number; value: TargetAggregate[] } | null = null;
+let traitCache: { at: number; value: Map<number, TopTrait> } | null = null;
+
+// Drop the memoized public aggregations. Called after every store transaction
+// that can change what publishes, and from the test suite's resetDb.
+export function invalidatePublicAggregates(): void {
+  aggregateCache = null;
+  traitCache = null;
+}
+
 // RR-28: the strongest published category per recruiter, for the directory's top-trait
 // chip. A trait may draw only on a category that publishes on its own — the same
 // per-dimension five-distinct-approved-contributor threshold listing() applies to each
@@ -266,7 +292,7 @@ async function listing(kind: Target['kind'], identifier: string | number) {
 // current, not quarantined), and ties resolve to the earlier category on the list so the
 // pick is deterministic for a given dataset.
 export type TopTrait = { dimension: string; average: number };
-export async function publishedTopTraits(): Promise<Map<number, TopTrait>> {
+async function computePublishedTopTraits(): Promise<Map<number, TopTrait>> {
   const result = await pool.query(`SELECT s.recruiter_id::int AS recruiter_id, m.dimension, AVG(m.score)::float AS average
     FROM rr8_slots s
     JOIN rr8_reviews r ON r.id = s.current_review_id AND r.slot_id = s.id
@@ -288,12 +314,21 @@ export async function publishedTopTraits(): Promise<Map<number, TopTrait>> {
   return traits;
 }
 
+// The memoized public read of the trait map. Callers get a copy of the Map, so no
+// consumer can reshape what the cache holds for the next reader.
+export async function publishedTopTraits(): Promise<Map<number, TopTrait>> {
+  if (traitCache && Date.now() - traitCache.at < PUBLIC_AGGREGATE_CACHE_MS) return new Map(traitCache.value);
+  const value = await computePublishedTopTraits();
+  traitCache = { at: Date.now(), value };
+  return new Map(value);
+}
+
 // Public aggregates for every eligible target, used by directory, sitemap and JSON surfaces.
 // Same eligibility as listing(): approved, current, not quarantined, at least 5 distinct
 // contributors — and for firms, the same rollup over the firm's recruiters. count is the
 // distinct-contributor number, so every public surface shows the same "N reviews" (RR-29).
 export type TargetAggregate = { kind: 'recruiter' | 'firm'; id: number; count: number; average: number };
-export async function eligibleAggregates(): Promise<TargetAggregate[]> {
+async function computeEligibleAggregates(): Promise<TargetAggregate[]> {
   const result = await pool.query(`WITH eligible AS (
     SELECT s.recruiter_id, s.company_id, s.contributor_id, r.rating FROM rr8_slots s
     JOIN rr8_reviews r ON r.id = s.current_review_id AND r.slot_id = s.id
@@ -330,4 +365,14 @@ export async function eligibleAggregates(): Promise<TargetAggregate[]> {
   ORDER BY kind DESC, id`);
   return result.rows.map((row: { kind: string; id: number; count: number; average: number }) =>
     ({ kind: row.kind as TargetAggregate['kind'], id: Number(row.id), count: row.count, average: row.average }));
+}
+
+// The memoized public read every directory, roster, sitemap and JSON surface shares.
+// Callers get a copy of the array, so sorting or growing it never reshapes what the
+// cache holds for the next reader.
+export async function eligibleAggregates(): Promise<TargetAggregate[]> {
+  if (aggregateCache && Date.now() - aggregateCache.at < PUBLIC_AGGREGATE_CACHE_MS) return aggregateCache.value.slice();
+  const value = await computeEligibleAggregates();
+  aggregateCache = { at: Date.now(), value };
+  return value.slice();
 }
