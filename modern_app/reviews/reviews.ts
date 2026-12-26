@@ -274,12 +274,20 @@ async function listing(kind: Target['kind'], identifier: string | number) {
 const PUBLIC_AGGREGATE_CACHE_MS = 60_000;
 let aggregateCache: { at: number; value: TargetAggregate[] } | null = null;
 let traitCache: { at: number; value: Map<number, TopTrait> } | null = null;
+// An in-flight read started before a publish-changing decision must never write
+// its pre-decision result back into the memo after the invalidation — that
+// would republish stale, even below-threshold, numbers for the full TTL (audit
+// finding on 4A). invalidate() bumps this counter; a wrapper stores what it
+// computed only if the counter did not move while its query ran. The caller
+// still gets the value it asked for: it simply started before the decision landed.
+let aggregateGeneration = 0;
 
 // Drop the memoized public aggregations. Called after every store transaction
 // that can change what publishes, and from the test suite's resetDb.
 export function invalidatePublicAggregates(): void {
   aggregateCache = null;
   traitCache = null;
+  aggregateGeneration += 1;
 }
 
 // RR-28: the strongest published category per recruiter, for the directory's top-trait
@@ -318,8 +326,11 @@ async function computePublishedTopTraits(): Promise<Map<number, TopTrait>> {
 // consumer can reshape what the cache holds for the next reader.
 export async function publishedTopTraits(): Promise<Map<number, TopTrait>> {
   if (traitCache && Date.now() - traitCache.at < PUBLIC_AGGREGATE_CACHE_MS) return new Map(traitCache.value);
+  const seen = aggregateGeneration;
   const value = await computePublishedTopTraits();
-  traitCache = { at: Date.now(), value };
+  // Store only if no publish-changing decision landed while the query ran;
+  // the caller still gets this value either way.
+  if (seen === aggregateGeneration) traitCache = { at: Date.now(), value };
   return new Map(value);
 }
 
@@ -372,7 +383,10 @@ async function computeEligibleAggregates(): Promise<TargetAggregate[]> {
 // cache holds for the next reader.
 export async function eligibleAggregates(): Promise<TargetAggregate[]> {
   if (aggregateCache && Date.now() - aggregateCache.at < PUBLIC_AGGREGATE_CACHE_MS) return aggregateCache.value.slice();
+  const seen = aggregateGeneration;
   const value = await computeEligibleAggregates();
-  aggregateCache = { at: Date.now(), value };
+  // Store only if no publish-changing decision landed while the query ran;
+  // the caller still gets this value either way.
+  if (seen === aggregateGeneration) aggregateCache = { at: Date.now(), value };
   return value.slice();
 }

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { pool, resetDb } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
 import { moderate, submit, type Actor, OUTCOMES } from '../reviews/reviews';
@@ -208,5 +208,53 @@ describe('RR-20 end-to-end synthetic workflow', () => {
       'unknown recruiter "no-such-slug"', 'contributor is not a reviewer', 'unknown firm "99"',
     ]);
     expect(OUTCOMES).toEqual(['hired', 'declined_offer', 'ghosted', 'still_interviewing']);
+  });
+
+  it('does not let a read that raced a removal republish the stale aggregate (4A)', async () => {
+    await resetDb();
+    // Five distinct approved contributors put the target over the threshold.
+    const moderatorActor = (await createContributors('rr20-race-moderator-', 1))[0];
+    await pool.query('UPDATE users SET role = $1 WHERE id = $2', ['moderator', moderatorActor.userId]);
+    const moderator: Actor = { userId: moderatorActor.userId, role: 'moderator' };
+    const contributors = await createContributors('rr20-race-', 5);
+    const { rows: [recruiter] } = await pool.query(`INSERT INTO recruiters (name, public_slug, created_at, updated_at)
+      VALUES ('Race Target', 'race0001', now(), now()) RETURNING id::int AS id`);
+    const reviewIds: number[] = [];
+    for (const contributor of contributors) {
+      const id = await submit(contributor, recruiter.id, score(4));
+      reviewIds.push(id);
+      await moderate(moderator, id, 'approve');
+    }
+
+    // A public read starts; while its store-wide aggregate query sits between the
+    // database returning rows and the wrapper receiving them, a moderator removes
+    // one approved review — that transaction commits and invalidates the caches.
+    // The racing read may keep its own pre-decision value (it started first), but
+    // it must not write that value back into the memo: the next directory read has
+    // to show the post-decision truth, not the pre-removal aggregate for the TTL.
+    const originalQuery = pool.query.bind(pool);
+    let parkedRemoval = false;
+    const spy = vi.spyOn(pool, 'query').mockImplementation((async (text: string, values?: unknown[]) => {
+      const result = await originalQuery(text, values);
+      if (!parkedRemoval && text.includes('WITH eligible')) {
+        parkedRemoval = true;
+        await moderate(moderator, reviewIds[0], 'remove');
+      }
+      return result;
+    }) as unknown as typeof pool.query);
+    const racedRead = await directoryEntries();
+    spy.mockRestore();
+
+    // The racing read started before the removal, so its own value is pre-decision;
+    // pinning that keeps the contract honest — the fix is about the memo, not the
+    // in-flight caller.
+    expect(racedRead.entries.find(candidate => candidate.key === 'race0001'))
+      .toMatchObject({ average: 4, count: 5 });
+    // The next read recomputes: four distinct approved contributors are below the
+    // threshold, so the aggregate and the trait chip are gone from the card.
+    const after = await directoryEntries();
+    const entry = after.entries.find(candidate => candidate.key === 'race0001');
+    expect(entry).not.toHaveProperty('average');
+    expect(entry).not.toHaveProperty('topTrait');
   });
 });
