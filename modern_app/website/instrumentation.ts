@@ -3,7 +3,12 @@ import { INTAKE_LIMIT_MODES, INTAKE_LIMIT_MODE_ENV } from './intake-limit-mode';
 import { PREVIEW_DEMO_AUTH_ENV, previewDemoAuthEnabled } from './preview-auth';
 
 // RR-36: the owner token is the only key to moderation on the demo path.
-export const OWNER_TOKEN_MIN_LENGTH = 24;
+// RR-41: raised to 32 to match the key floor below.
+export const OWNER_TOKEN_MIN_LENGTH = 32;
+// RR-41: the HMAC keys (session cookie signing, sender buckets) need at least 256 bits;
+// a short key is guessable offline from one signed cookie or one bucket id.
+export const KEY_MIN_BYTES = 32;
+const KEY_ENVS = ['RR20_DEMO_AUTH_SECRET', 'RR20_SENDER_KEY_SECRET'] as const;
 const PEER_TRUST_VALUES = ['direct', 'proxy'];
 
 // Runs once when the Next server starts (not during `next build`, guarded by NEXT_PHASE).
@@ -44,6 +49,14 @@ export async function register() {
     throw new Error("RR20_PEER_TRUST must be 'direct' or 'proxy'");
   if (production && peerTrust === undefined)
     throw new Error("Production requires RR20_PEER_TRUST: 'proxy' behind a trusted edge, 'direct' only for a directly exposed server");
+
+  // RR-41: refuse a configured key shorter than 32 bytes in every environment, so a
+  // weak key never reaches a deployment by way of a development habit.
+  for (const name of KEY_ENVS) {
+    const value = process.env[name];
+    if (value !== undefined && value !== '' && Buffer.byteLength(value, 'utf8') < KEY_MIN_BYTES)
+      throw new Error(`${name} must be at least ${KEY_MIN_BYTES} bytes (RR-41); generate one with: openssl rand -hex 32`);
+  }
 
   if (!demo && !clerk)
     throw new Error('This app refuses to start without a sign-in mode: enable RR20_DEMO_AUTH (demo) or configure the Clerk keys (real sign-in)');

@@ -18,6 +18,9 @@ import { APPROVED_SOURCE_SHA256 } from './synthetic-store';
 // installs the marker itself and the gate cases below mutate it per check.
 
 const REAL_DATABASE_URL = process.env.DATABASE_URL;
+// RR-41: every configured HMAC key is at least 32 bytes.
+const DEMO_SECRET = 'rr41-demo-secret-0123456789abcdef';
+const SENDER_SECRET = 'rr41-sender-secret-0123456789abcdef';
 
 function clearEnv() {
   delete process.env.RR20_DEMO_AUTH;
@@ -33,7 +36,7 @@ function clearEnv() {
   process.env.DATABASE_URL = REAL_DATABASE_URL;
   // RR-36 production baseline; the RR-36 tests below remove each one.
   process.env.RR20_PEER_TRUST = 'proxy';
-  process.env.RR20_SENDER_KEY_SECRET = 'rr36-sender-secret';
+  process.env.RR20_SENDER_KEY_SECRET = SENDER_SECRET;
 }
 const LONG_TOKEN = 'rr36-owner-token-long-enough-0001';
 
@@ -98,14 +101,14 @@ describe('startup guard', () => {
 
   it('accepts the complete demo configuration outside production', async () => {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     await expect(register()).resolves.toBeUndefined();
   });
 
   it('keeps refusing an incomplete demo configuration', async () => {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     await expect(register()).rejects.toThrow('RR20_DEMO_MODERATOR_TOKEN');
   });
 
@@ -118,7 +121,7 @@ describe('startup guard', () => {
 
   it('accepts both sign-in paths at once (RR-10 coexistence)', async () => {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     enableClerk();
     await expect(register()).resolves.toBeUndefined();
@@ -133,7 +136,7 @@ describe('startup guard', () => {
     await expect(register()).rejects.toThrow('refuses to start without a sign-in mode');
     enableClerk();
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     await expect(register()).rejects.toThrow('needs the hosted-preview switch');
     delete process.env.RR20_DEMO_AUTH;
@@ -157,7 +160,7 @@ describe('startup guard', () => {
 
   it('outside production still requires a database for either sign-in path', async () => {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     delete process.env.DATABASE_URL;
     await expect(register()).rejects.toThrow('A sign-in mode requires a disposable DATABASE_URL');
@@ -171,7 +174,7 @@ describe('startup guard', () => {
 describe('startup guard: hosted-preview switch (RR-23)', () => {
   function enablePreviewDemo() {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     process.env.RR20_PREVIEW_DEMO_AUTH = 'enabled';
     process.env.RR20_PREVIEW_ORIGIN = 'https://preview.example.com';
@@ -186,7 +189,7 @@ describe('startup guard: hosted-preview switch (RR-23)', () => {
   it('refuses the demo path in production without the switch or without the origin', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     process.env.RR20_PREVIEW_ORIGIN = 'https://preview.example.com';
     await expect(register()).rejects.toThrow('RR20_PREVIEW_DEMO_AUTH=enabled');
@@ -200,7 +203,7 @@ describe('startup guard: hosted-preview switch (RR-23)', () => {
     enablePreviewDemo();
     delete process.env.RR20_DEMO_AUTH_SECRET;
     await expect(register()).rejects.toThrow('RR20_DEMO_AUTH_SECRET');
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     delete process.env.RR20_DEMO_MODERATOR_TOKEN;
     await expect(register()).rejects.toThrow('RR20_DEMO_MODERATOR_TOKEN');
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
@@ -230,7 +233,7 @@ describe('startup guard: hosted-preview switch (RR-23)', () => {
     delete process.env.CLERK_PUBLISHABLE_KEY;
     delete process.env.CLERK_SECRET_KEY;
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     await expect(register()).resolves.toBeUndefined();
   });
@@ -284,7 +287,7 @@ describe('startup guard: in-app cleanup and limit mode (RR-23)', () => {
 describe('RR-33 synthetic store gate', () => {
   const enableDemo = () => {
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
   };
 
@@ -359,7 +362,7 @@ describe('RR-36 startup hardening', () => {
   function previewDemo() {
     vi.stubEnv('NODE_ENV', 'production');
     process.env.RR20_DEMO_AUTH = 'enabled';
-    process.env.RR20_DEMO_AUTH_SECRET = 's';
+    process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     process.env.RR20_PREVIEW_DEMO_AUTH = 'enabled';
     process.env.RR20_PREVIEW_ORIGIN = 'https://preview.example.com';
@@ -383,10 +386,35 @@ describe('RR-36 startup hardening', () => {
     previewDemo();
     delete process.env.RR20_SENDER_KEY_SECRET;
     await expect(register()).rejects.toThrow('RR20_SENDER_KEY_SECRET');
-    process.env.RR20_SENDER_KEY_SECRET = 'rr36-sender-secret';
+    process.env.RR20_SENDER_KEY_SECRET = SENDER_SECRET;
     process.env.RR20_DEMO_MODERATOR_TOKEN = 'short-token';
-    await expect(register()).rejects.toThrow('at least 24 characters');
+    await expect(register()).rejects.toThrow('at least 32 characters');
     process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
     await expect(register()).resolves.toBeUndefined();
+  });
+});
+
+describe('key strength (RR-41)', () => {
+  it('refuses an HMAC key shorter than 32 bytes in every environment, and accepts exactly 32', async () => {
+    for (const name of ['RR20_DEMO_AUTH_SECRET', 'RR20_SENDER_KEY_SECRET'] as const)
+      for (const production of [false, true]) {
+        clearEnv();
+        vi.stubEnv('NODE_ENV', production ? 'production' : 'development');
+        if (production) {
+          process.env.RR20_PREVIEW_DEMO_AUTH = 'enabled';
+          process.env.RR20_PREVIEW_ORIGIN = 'https://preview.example.com';
+        }
+        process.env.RR20_DEMO_AUTH = 'enabled';
+        process.env.RR20_DEMO_AUTH_SECRET = DEMO_SECRET;
+        process.env.RR20_DEMO_MODERATOR_TOKEN = LONG_TOKEN;
+        process.env[name] = 'k'.repeat(31);
+        await expect(register(), `${name} production=${production}`).rejects.toThrow(`${name} must be at least 32 bytes`);
+        // Bytes, not characters: ten three-byte characters are 30 bytes, still too short.
+        process.env[name] = '€'.repeat(10);
+        await expect(register()).rejects.toThrow('at least 32 bytes');
+        process.env[name] = 'k'.repeat(32);
+        await expect(register()).resolves.toBeUndefined();
+        vi.unstubAllEnvs();
+      }
   });
 });
