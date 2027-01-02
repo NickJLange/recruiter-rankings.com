@@ -62,7 +62,7 @@ describe('RR-20 end-to-end synthetic workflow', () => {
       user: session(recruiterUserId, 'recruiter'),
       name: 'Alex Rivera', region: 'US', linkedinUrl: 'https://www.linkedin.com/in/alex-rivera-demo/',
     });
-    expect(slug).toMatch(/^[0-9a-f]{8}$/);
+    expect(slug).toMatch(/^[0-9a-f]{32}$/);
     let entry = (await directoryEntries()).entries.find(candidate => candidate.key === slug);
     expect(entry).toMatchObject({ kind: 'recruiter', name: 'Alex Rivera', subtitle: 'Independent recruiter', verified: false });
     expect(entry).not.toHaveProperty('average');

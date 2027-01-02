@@ -53,11 +53,12 @@ export async function registerRecruiterListing({ user, name, region, firmSlug, f
         companyId = Number(created.rows[0].id);
       }
     }
-    // 8-hex public slug, like the legacy seed; retry on a collision.
+    // RR-41: a random 128-bit public slug (32 hex); the legacy seed's 8-hex (32-bit)
+    // slugs were guessable by walking the space. Retry on a collision.
     let slug = '';
     let recruiterRow;
     for (let attempt = 0; attempt < 5; attempt++) {
-      slug = randomBytes(4).toString('hex');
+      slug = randomBytes(16).toString('hex');
       const inserted = await client.query(`INSERT INTO recruiters (name, public_slug, company_id, region, linkedin_url, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, now(), now()) ON CONFLICT (public_slug) DO NOTHING RETURNING id`,
         [trimmedName, slug, companyId, region, url ?? null]);

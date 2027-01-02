@@ -51,7 +51,7 @@ describe('RR-7 recruiter registration', () => {
 
   it('creates an unverified listing plus a pending ownership claim, both audit-logged', async () => {
     const { slug, claimId, recruiterId } = await registerRecruiterListing(registration());
-    expect(slug).toMatch(/^[0-9a-f]{8}$/);
+    expect(slug).toMatch(/^[0-9a-f]{32}$/);
     const recruiter = (await pool.query('SELECT name, region, verified_at, linkedin_url FROM recruiters WHERE id = $1', [recruiterId])).rows[0];
     expect(recruiter).toMatchObject({ name: 'Alex Rivera', region: 'US', verified_at: null });
     const claim = (await pool.query('SELECT user_id::int AS user_id, verification_method, identity_provider, verified_at, revoked_at FROM profile_claims WHERE id = $1', [claimId])).rows[0];
@@ -72,7 +72,7 @@ describe('RR-7 recruiter registration', () => {
     const claim = (await pool.query('SELECT identity_provider FROM profile_claims WHERE id = $1', [claimId])).rows[0];
     expect(claim.identity_provider).toBe('linkedin');
     const queue = await pendingClaims();
-    expect(queue).toEqual([{ claimId, recruiterId: expect.any(Number), recruiterName: 'Alex Rivera', slug: expect.stringMatching(/^[0-9a-f]{8}$/), claimantName: 'user ' + recruiterRole.userId, identityProvider: 'linkedin', submittedAt: expect.any(Date) }]);
+    expect(queue).toEqual([{ claimId, recruiterId: expect.any(Number), recruiterName: 'Alex Rivera', slug: expect.stringMatching(/^[0-9a-f]{32}$/), claimantName: 'user ' + recruiterRole.userId, identityProvider: 'linkedin', submittedAt: expect.any(Date) }]);
   });
 
   it('reuses an existing firm case-insensitively, or creates the firm, and accepts all regions', async () => {
