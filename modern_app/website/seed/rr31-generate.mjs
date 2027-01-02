@@ -65,8 +65,11 @@ export function drawNames(count = 3) {
   return names;
 }
 
-// Hash-derived public slug: same shape as the legacy seed's 8-hex slugs, stable
-// across regenerations and across databases.
+// Hash-derived legacy handle: the legacy seed's 8-hex shape, stable across
+// regenerations and databases. RR-41: it is no longer the public slug (a hash of a
+// public name is guessable); each fixture recruiter gets a random 128-bit slug at
+// apply time, and this handle lands in rr41_recruiter_legacy_slugs so tests, the
+// journey and old links resolve it to whatever slug the database minted.
 export function slugFor(name) {
   return createHash('sha256').update(`rr31:recruiter:${name}`).digest('hex').slice(0, 8).toUpperCase();
 }
@@ -305,7 +308,7 @@ SELECT id::bigint AS firm_id FROM companies WHERE lower(name) = ${q(FIRM.name.to
 
 -- The four fixture recruiters, all APAC, at 5L Labs.
 INSERT INTO recruiters (name, public_slug, company_id, region, created_at, updated_at)
-SELECT t.name, t.slug, f.firm_id, ${q(FIRM.region)}, ${q(FIRM_CREATED)}, ${q(FIRM_CREATED)}
+SELECT t.name, rr_random_slug(), f.firm_id, ${q(FIRM.region)}, ${q(FIRM_CREATED)}, ${q(FIRM_CREATED)}
 FROM (VALUES
 ${recruiters.map(r => `  (${r.n}, ${q(r.name)}, ${q(slugFor(r.name))})`).join(',\n')}
 ) AS t(n, name, slug)
@@ -316,7 +319,12 @@ SELECT t.n, t.name, t.slug, r.id::bigint AS recruiter_id
 FROM (VALUES
 ${recruiters.map(r => `  (${r.n}, ${q(r.name)}, ${q(slugFor(r.name))})`).join(',\n')}
 ) AS t(n, name, slug)
-JOIN recruiters r ON r.public_slug = t.slug;
+JOIN rr31_firm f ON true
+JOIN recruiters r ON r.name = t.name AND r.company_id = f.firm_id;
+
+-- RR-41: the legacy handles resolve to the minted slugs.
+INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id)
+SELECT slug, recruiter_id FROM rr31_recruiters;
 
 -- Six reviewer personas (Seed Reviewer 39-44), fixture so the picker offers
 -- them. Deterministic identifiers make a second run refuse, never double-insert.
@@ -380,7 +388,7 @@ JOIN inserted c ON c.recruiter_id = rc.recruiter_id;
 
 -- Approving a claim marks the listing verified, exactly like decideClaim.
 ${CLAIMS.filter(claim => claim.approved).map(claim => `UPDATE recruiters SET verified_at = ${q(claim.verifiedAt)}, updated_at = ${q(claim.verifiedAt)}
-WHERE public_slug = ${q(slugOf(claim.target))};`).join('\n')}
+WHERE id = (SELECT recruiter_id FROM rr31_recruiters WHERE slug = ${q(slugOf(claim.target))});`).join('\n')}
 
 -- The audit trail in the exact shape claims.ts writes it: the claimant
 -- registers (claim_submitted, with the listing's name and slug in the notes),
@@ -388,9 +396,10 @@ WHERE public_slug = ${q(slugOf(claim.target))};`).join('\n')}
 -- submitted — that is the queue's actionable state.
 INSERT INTO rr8_audit_actions (action, actor_id, subject_type, subject_id, notes, created_at)
 SELECT 'claim_submitted', c.persona_id, 'ProfileClaim', c.claim_id,
-  json_build_object('recruiterId', c.recruiter_id, 'name', rc.name, 'slug', rc.slug), t.audit_at
+  json_build_object('recruiterId', c.recruiter_id, 'name', rc.name, 'slug', r.public_slug), t.audit_at
 FROM rr31_claims c
 JOIN rr31_recruiters rc ON rc.recruiter_id = c.recruiter_id
+JOIN recruiters r ON r.id = rc.recruiter_id
 JOIN (VALUES
 ${submittedAuditRows.join(',\n')}
 ) AS t(target_n, audit_at) ON t.target_n = rc.n;

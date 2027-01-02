@@ -14,14 +14,25 @@ import { test, expect } from '@playwright/test';
 // "Seed Reviewer 02" has no review on the target, and the target below has
 // exactly four distinct approved contributors.
 
-const SLUG = '2F684B7B'; // Arturo Braun — four distinct approved contributors
+// RR-41: the snapshot's 8-hex slug is now a legacy handle; migration 0010 minted a
+// random 128-bit slug, and the old address redirects to it.
+const LEGACY = '2F684B7B'; // Arturo Braun — four distinct approved contributors
 const NAME = 'Arturo Braun';
 const PERSONA = 'Seed Reviewer 02';
-const PROFILE = `/recruiter/${SLUG}`;
 const HIDDEN_COPY =
   'Aggregate scores appear once 5 distinct approved contributors have rated this recruiter.';
 
 test('a review crosses the five-contributor threshold through the real UI', async ({ page, request }) => {
+  // 0. The old address answers 301 with the new slug, for JSON and HTML alike.
+  const moved = await request.get(`/api/recruiter/${LEGACY}`, { maxRedirects: 0 });
+  expect(moved.status()).toBe(301);
+  const SLUG = /\/api\/recruiter\/([0-9a-f]{32})$/.exec(moved.headers()['location'] ?? '')?.[1] ?? '';
+  expect(SLUG).toMatch(/^[0-9a-f]{32}$/);
+  const PROFILE = `/recruiter/${SLUG}`;
+  await page.goto(`/recruiter/${LEGACY}`);
+  await expect(page).toHaveURL(new RegExp(`${PROFILE}$`));
+  await expect(page.getByRole('heading', { name: NAME, exact: true })).toBeVisible();
+
   // 1. Signed out, /submit is a gate: the sign-in link carries the way back.
   await page.goto('/submit');
   await expect(page.getByRole('heading', { name: 'Sign in first' })).toBeVisible();

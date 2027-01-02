@@ -3,9 +3,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { insertCompany, insertRecruiter, companySlug, pool, resetDb } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
 import { moderate, submit, submitFirm, type Actor } from '../reviews/reviews';
-import { directoryEntries, directoryFacets, directoryHref, firmFilterSuggestion, normalizeDirectoryFilters, publicRecruiterProfile, publicFirmProfile, publicJson, sitemapEntries, firmContext, firmIdForSlug, legacyFirmSlug, rosterContext, listingOptions, splitPublishedRows, profileSubtitle } from './listings';
+import { directoryEntries, directoryFacets, directoryHref, firmFilterSuggestion, normalizeDirectoryFilters, publicRecruiterProfile, publicFirmProfile, publicJson, sitemapEntries, firmContext, firmIdForSlug, legacyFirmSlug, legacyRecruiterSlug, rosterContext, listingOptions, splitPublishedRows, profileSubtitle } from './listings';
 import { GET as directoryApi } from './app/api/directory/route';
 import { GET as firmApi } from './app/api/firm/[id]/route';
+import { GET as recruiterApi } from './app/api/recruiter/[slug]/route';
 import robots from './app/robots';
 import { origin } from './app/origin';
 
@@ -660,5 +661,24 @@ describe('firm public identifiers (RR-41)', () => {
     const current = await call(firmSlug);
     expect(current.status).toBe(200);
     expect(await current.json()).toEqual({ slug: firmSlug, displayName: 'Synthetic Firm' });
+  });
+});
+
+describe('recruiter legacy slugs (RR-41)', () => {
+  it('redirects a recorded 8-hex slug to the current one and answers 404 for anything else', async () => {
+    const current = 'c'.repeat(32);
+    await pool.query('UPDATE recruiters SET public_slug = $1 WHERE public_slug = $2', [current, SLUG]);
+    const id = (await pool.query('SELECT id FROM recruiters WHERE public_slug = $1', [current])).rows[0].id;
+    await pool.query('INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id) VALUES ($1, $2)', ['766A8689', id]);
+    expect(await legacyRecruiterSlug('766A8689')).toBe(current);
+    expect(await legacyRecruiterSlug('766a8689')).toBeNull();
+    expect(await legacyRecruiterSlug('2F684B7B')).toBeNull();
+
+    const call = (slug: string) => recruiterApi(new Request(`http://rr.test/api/recruiter/${slug}`), { params: Promise.resolve({ slug }) });
+    const moved = await call('766A8689');
+    expect(moved.status).toBe(301);
+    expect(moved.headers.get('location')).toBe(`http://rr.test/api/recruiter/${current}`);
+    expect((await call('2F684B7B')).status).toBe(404);
+    expect((await call(current)).status).toBe(200);
   });
 });

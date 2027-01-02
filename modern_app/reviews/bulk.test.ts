@@ -73,6 +73,17 @@ describe('RR-18 bulk import', () => {
     expect((await pool.query('SELECT count(*)::int AS count FROM rr8_import_batches')).rows[0].count).toBe(0);
   });
 
+  it('accepts a recruiter named by a recorded legacy slug (RR-41)', async () => {
+    await pool.query(`INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id)
+      SELECT 'OLD00004', id FROM recruiters WHERE public_slug = 'RR-0004'`);
+    const report = await importCsv(moderator, 'legacy.csv', csv([
+      row({ target_kind: 'recruiter', target: 'OLD00004', contributor: 'rr20-bulk-1', overall: '4', responsiveness: '4' }),
+      row({ target_kind: 'recruiter', target: 'OLD00005', contributor: 'rr20-bulk-2', overall: '4', responsiveness: '4' }),
+    ]));
+    expect(report.accepted).toBe(1);
+    expect(report.rejected.map(({ reason }) => reason)).toEqual(['unknown recruiter "OLD00005"']);
+  });
+
   it('lands valid rows as pending through the store and reports every rejected row', async () => {
     await pool.query(`INSERT INTO rr8_quarantines (user_id, reason, quarantined_by) VALUES ($1, 'imported spam', $2)`,
       [candidates[6].userId, moderator.userId]);

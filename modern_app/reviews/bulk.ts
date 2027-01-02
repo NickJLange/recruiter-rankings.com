@@ -53,7 +53,9 @@ export function parseCsv(text: string): string[][] {
 
 async function resolveTarget(client: PoolClient, kind: string, key: string): Promise<Target> {
   if (kind === 'recruiter') {
-    const found = await client.query('SELECT id FROM recruiters WHERE public_slug = $1', [key]);
+    // RR-41: a moderator's CSV may still name a recruiter by its pre-0010 slug.
+    const found = await client.query(`SELECT id FROM recruiters WHERE public_slug = $1
+      UNION ALL SELECT recruiter_id FROM rr41_recruiter_legacy_slugs WHERE legacy_slug = $1 LIMIT 1`, [key]);
     if (!found.rowCount) throw new UserError(`unknown recruiter "${key}"`);
     return { kind: 'recruiter', id: Number(found.rows[0].id) };
   }

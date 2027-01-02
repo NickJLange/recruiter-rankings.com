@@ -44,8 +44,9 @@ import {
 
 const SUPPLEMENT = new URL('./rr31-fixture-supplement.sql', import.meta.url);
 
-// The frozen roster — the fixture's public URLs. Regenerating must reproduce
-// exactly this; a change here is a breaking change to the preview.
+// The frozen roster — the fixture's legacy handles. Regenerating must reproduce
+// exactly this. RR-41: the public slug is random per database; each handle lands
+// in rr41_recruiter_legacy_slugs and resolves (and redirects) to it.
 const ROSTER = [
   { name: 'Nick Fang', slug: '766A8689' },      // published in full, No-IDP badge
   { name: 'Tomas Zhang', slug: '52A99B26' },    // chosen category, LinkedIn badge
@@ -53,6 +54,13 @@ const ROSTER = [
   { name: 'Tomas Bhatt', slug: '4394AE21' },    // unrated, queue items
 ];
 const SLUGS = ROSTER.map(row => row.slug);
+const LEGACY_ID = (handle: string) => `(SELECT recruiter_id FROM rr41_recruiter_legacy_slugs WHERE legacy_slug = '${handle}')`;
+// Legacy handle -> the slug this database minted for it.
+async function slugMap(): Promise<Record<string, string>> {
+  const { rows } = await pool.query(`SELECT l.legacy_slug, r.public_slug FROM rr41_recruiter_legacy_slugs l
+    JOIN recruiters r ON r.id = l.recruiter_id`);
+  return Object.fromEntries(rows.map((row: Record<string, string>) => [row.legacy_slug, row.public_slug]));
+}
 
 beforeAll(async () => {
   await dropTestTables(pool, { demo: true });
@@ -177,10 +185,16 @@ describe('applying the supplement (fixture integrity)', () => {
     const firm = await pool.query(`SELECT name, region, size_bucket FROM companies WHERE lower(name) = '5l labs'`);
     expect(firm.rows).toEqual([{ name: '5L Labs', region: 'APAC', size_bucket: 'Small company' }]);
 
-    const recruiters = await pool.query(`SELECT r.name, r.public_slug, r.region
-      FROM recruiters r JOIN companies c ON c.id = r.company_id WHERE lower(c.name) = '5l labs' ORDER BY r.name`);
-    expect(recruiters.rows.map((row: Record<string, string>) => [row.name, row.public_slug, row.region])).toEqual(
+    const recruiters = await pool.query(`SELECT r.name, l.legacy_slug, r.public_slug, r.region
+      FROM recruiters r JOIN companies c ON c.id = r.company_id
+      LEFT JOIN rr41_recruiter_legacy_slugs l ON l.recruiter_id = r.id
+      WHERE lower(c.name) = '5l labs' ORDER BY r.name`);
+    expect(recruiters.rows.map((row: Record<string, string>) => [row.name, row.legacy_slug, row.region])).toEqual(
       ROSTER.slice().sort((a, b) => a.name.localeCompare(b.name)).map(row => [row.name, row.slug, 'APAC']));
+    // RR-41: every fixture slug is a fresh random 128-bit value, never the handle.
+    const minted = recruiters.rows.map((row: Record<string, string>) => row.public_slug);
+    for (const slug of minted) expect(slug).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(minted).size).toBe(4);
 
     // Nine fixture personas, all flagged fixture: six reviewers continuing the
     // provisioner's numbering, three owners named after the listing they claim.
@@ -201,9 +215,9 @@ describe('applying the supplement (fixture integrity)', () => {
 
     // The three ownership claims in their three states: approved without an
     // identity provider, approved through LinkedIn, and pending.
-    const claims = await pool.query(`SELECT r.public_slug, c.verification_method, c.identity_provider,
+    const claims = await pool.query(`SELECT l.legacy_slug AS public_slug, c.verification_method, c.identity_provider,
       to_char(c.verified_at, 'YYYY-MM-DD HH24:MI') AS verified_at, c.revoked_at
-      FROM profile_claims c JOIN recruiters r ON r.id = c.recruiter_id ORDER BY r.public_slug`);
+      FROM profile_claims c JOIN rr41_recruiter_legacy_slugs l ON l.recruiter_id = c.recruiter_id ORDER BY l.legacy_slug`);
     expect(claims.rows).toEqual([
       { public_slug: '4394AE21', verification_method: 'li', identity_provider: null, verified_at: null, revoked_at: null },
       { public_slug: '52A99B26', verification_method: 'li', identity_provider: 'linkedin', verified_at: '2026-10-06 10:00', revoked_at: null },
@@ -216,7 +230,7 @@ describe('applying the supplement (fixture integrity)', () => {
       count(*) FILTER (WHERE status = 'pending')::int AS pending, min(occurred_at)::text AS first, max(occurred_at)::text AS last FROM rr8_reviews`);
     expect(reviews.rows[0]).toEqual({ approved: 14, pending: 1, first: '2026-10-05', last: '2026-12-20' });
     const pending = await pool.query(`SELECT r.rating, r.status FROM rr8_reviews r
-      JOIN rr8_slots s ON s.id = r.slot_id JOIN recruiters x ON x.id = s.recruiter_id WHERE x.public_slug = '4394AE21'`);
+      JOIN rr8_slots s ON s.id = r.slot_id JOIN recruiters x ON x.id = s.recruiter_id WHERE x.id = ${LEGACY_ID('4394AE21')}`);
     expect(pending.rows).toEqual([{ rating: 4, status: 'pending' }]);
 
     const slots = await pool.query(`SELECT count(*)::int AS slots,
@@ -235,8 +249,9 @@ describe('applying the supplement (fixture integrity)', () => {
 
   it('writes the claim audit trail exactly as claims.ts does', async () => {
     await applySupplement();
-    const ids = Object.fromEntries((await pool.query(`SELECT public_slug, id::int AS id FROM recruiters`)).rows
-      .map((row: Record<string, unknown>) => [row.public_slug, row.id]));
+    const ids = Object.fromEntries((await pool.query(`SELECT legacy_slug, recruiter_id::int AS id FROM rr41_recruiter_legacy_slugs`)).rows
+      .map((row: Record<string, unknown>) => [row.legacy_slug, row.id]));
+    const minted = await slugMap();
     const personas = Object.fromEntries((await pool.query(`SELECT clerk_user_id, id::int AS id FROM users WHERE clerk_user_id LIKE 'rr31-owner-%'`)).rows
       .map((row: Record<string, unknown>) => [row.clerk_user_id, row.id]));
     const moderator = (await pool.query(`SELECT id::int AS id FROM users WHERE email_hmac = 'seed-test-moderator'`)).rows[0].id;
@@ -249,9 +264,9 @@ describe('applying the supplement (fixture integrity)', () => {
       { action: 'claim_approved', actor: moderator, notes: { recruiterId: ids['766A8689'] }, day: '2026-10-01' },
       { action: 'claim_approved', actor: moderator, notes: { recruiterId: ids['52A99B26'] }, day: '2026-10-06' },
       // Each claimant registers first; the pending claim stops at submitted.
-      { action: 'claim_submitted', actor: personas['rr31-owner-1'], notes: { recruiterId: ids['766A8689'], name: 'Nick Fang', slug: '766A8689' }, day: '2026-09-28' },
-      { action: 'claim_submitted', actor: personas['rr31-owner-2'], notes: { recruiterId: ids['52A99B26'], name: 'Tomas Zhang', slug: '52A99B26' }, day: '2026-10-03' },
-      { action: 'claim_submitted', actor: personas['rr31-owner-3'], notes: { recruiterId: ids['4394AE21'], name: 'Tomas Bhatt', slug: '4394AE21' }, day: '2026-12-21' },
+      { action: 'claim_submitted', actor: personas['rr31-owner-1'], notes: { recruiterId: ids['766A8689'], name: 'Nick Fang', slug: minted['766A8689'] }, day: '2026-09-28' },
+      { action: 'claim_submitted', actor: personas['rr31-owner-2'], notes: { recruiterId: ids['52A99B26'], name: 'Tomas Zhang', slug: minted['52A99B26'] }, day: '2026-10-03' },
+      { action: 'claim_submitted', actor: personas['rr31-owner-3'], notes: { recruiterId: ids['4394AE21'], name: 'Tomas Bhatt', slug: minted['4394AE21'] }, day: '2026-12-21' },
     ]);
   });
 
@@ -324,36 +339,39 @@ describe('applying the supplement (fixture integrity)', () => {
   });
 
   it('lands nothing at all when the roster collides mid-flight', async () => {
-    // A slug collision fails the recruiters insert — after the firm insert already
-    // ran — so the whole transaction, firm included, must roll back.
-    await pool.query(`INSERT INTO recruiters (name, public_slug, created_at, updated_at)
-      VALUES ('Someone Else', '766A8689', now(), now())`);
-    // Pin the failure to the slug collision itself: any earlier precheck refusal
+    // A legacy-handle collision fails the fixture's handle insert — after the firm
+    // and recruiter inserts already ran — so the whole transaction must roll back.
+    const other = await pool.query(`INSERT INTO recruiters (name, public_slug, created_at, updated_at)
+      VALUES ('Someone Else', $1, now(), now()) RETURNING id`, ['a'.repeat(32)]);
+    await pool.query('INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id) VALUES ($1, $2)', ['766A8689', other.rows[0].id]);
+    // Pin the failure to the handle collision itself: any earlier precheck refusal
     // (missing base tables, no moderator) would prove nothing about rollback.
     await expect(applySupplement()).rejects.toThrow(/duplicate key value/i);
     for (const [sql, args] of [
       [`SELECT count(*)::int AS n FROM users WHERE email_hmac LIKE 'rr31-%'`, []],
       [`SELECT count(*)::int AS n FROM rr8_reviews`, []],
       [`SELECT count(*)::int AS n FROM companies WHERE lower(name) = '5l labs'`, []],
-      [`SELECT count(*)::int AS n FROM recruiters WHERE public_slug = ANY($1)`, [['52A99B26', 'F34D2265', '4394AE21']]],
+      [`SELECT count(*)::int AS n FROM recruiters WHERE name = ANY($1)`, [['Nick Fang', 'Tomas Zhang', 'Elena Bhatt', 'Tomas Bhatt']]],
     ] as [string, unknown[]][]) {
       expect((await pool.query(sql, args)).rows[0].n).toBe(0);
     }
     // The pre-existing colliding recruiter is untouched.
-    expect((await pool.query(`SELECT count(*)::int AS n FROM recruiters WHERE public_slug = '766A8689'`)).rows[0].n).toBe(1);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM rr41_recruiter_legacy_slugs WHERE legacy_slug = '766A8689'`)).rows[0].n).toBe(1);
   });
 });
 
 describe('the fixture on the public surfaces (threshold render)', () => {
+  let S: Record<string, string> = {};
   beforeAll(async () => {
     await cleanBase();
     await applySupplement();
+    S = await slugMap();
   });
 
   it('publishes Nick Fang in full, with the moderator-approved (No IDP) badge', async () => {
-    const profile = await publicRecruiterProfile('766A8689');
+    const profile = await publicRecruiterProfile(S['766A8689']);
     expect(profile?.displayName).toBe('Nick Fang');
-    expect(profile?.slug).toBe('766A8689');
+    expect(profile?.slug).toBe(S['766A8689']);
     expect(profile?.count).toBe(6);
     expect(profile?.average).toBeCloseTo(25 / 6, 10);
     expect(profile?.dimensions?.expectation_management).toBeCloseTo(25 / 6, 10);
@@ -365,7 +383,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
   });
 
   it('publishes only the chosen category for the LinkedIn-verified sibling', async () => {
-    const profile = await publicRecruiterProfile('52A99B26');
+    const profile = await publicRecruiterProfile(S['52A99B26']);
     expect(profile?.displayName).toBe('Tomas Zhang');
     expect(profile?.count).toBe(5);
     expect(profile?.average).toBeCloseTo(22 / 5, 10);
@@ -380,25 +398,25 @@ describe('the fixture on the public surfaces (threshold render)', () => {
   it('keeps the below-threshold sibling meta-only on every surface', async () => {
     const firm = await firmId();
     const hidden = {
-      slug: 'F34D2265',
+      slug: S['F34D2265'],
       displayName: 'Elena Bhatt',
       meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmSlug: await companySlug(firm) },
     };
-    expect(await publicRecruiterProfile('F34D2265')).toEqual(hidden);
-    expect(await publicJson('recruiter', 'F34D2265')).toEqual(hidden);
+    expect(await publicRecruiterProfile(S['F34D2265'])).toEqual(hidden);
+    expect(await publicJson('recruiter', S['F34D2265'])).toEqual(hidden);
     // The sitemap still lists the page: the threshold hides aggregates, not identity.
-    expect((await sitemapEntries()).some(entry => entry.kind === 'recruiter' && entry.key === 'F34D2265')).toBe(true);
+    expect((await sitemapEntries()).some(entry => entry.kind === 'recruiter' && entry.key === S['F34D2265'])).toBe(true);
   });
 
   it('keeps the unrated sibling invisible, its one review still pending', async () => {
     const firm = await firmId();
-    expect(await publicRecruiterProfile('4394AE21')).toEqual({
-      slug: '4394AE21',
+    expect(await publicRecruiterProfile(S['4394AE21'])).toEqual({
+      slug: S['4394AE21'],
       displayName: 'Tomas Bhatt',
       meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmSlug: await companySlug(firm) },
     });
     const pending = await pool.query(`SELECT r.status FROM rr8_reviews r
-      JOIN rr8_slots s ON s.id = r.slot_id JOIN recruiters x ON x.id = s.recruiter_id WHERE x.public_slug = '4394AE21'`);
+      JOIN rr8_slots s ON s.id = r.slot_id JOIN recruiters x ON x.id = s.recruiter_id WHERE x.id = ${LEGACY_ID('4394AE21')}`);
     expect(pending.rows).toEqual([{ status: 'pending' }]);
   });
 
@@ -423,19 +441,19 @@ describe('the fixture on the public surfaces (threshold render)', () => {
     expect(page.total).toBe(5); // four recruiters plus the firm
     const cards = new Map(page.entries.map(entry => [entry.key, entry]));
 
-    const nick = cards.get('766A8689');
+    const nick = cards.get(S['766A8689']);
     expect(nick).toMatchObject({ kind: 'recruiter', name: 'Nick Fang', subtitle: '5L Labs', region: 'APAC', size: 'Small company', verified: true, verification: 'moderator' });
     expect(nick?.average).toBeCloseTo(25 / 6, 10);
     expect(nick?.count).toBe(6);
     expect(nick?.topTrait?.dimension).toBe('responsiveness'); // his strongest published cell
     expect(nick?.topTrait?.average).toBeCloseTo(29 / 6, 10);
 
-    const chosen = cards.get('52A99B26');
+    const chosen = cards.get(S['52A99B26']);
     expect(chosen).toMatchObject({ name: 'Tomas Zhang', verified: true, verification: 'linkedin' });
     expect(chosen?.average).toBeCloseTo(22 / 5, 10);
     expect(chosen?.topTrait?.dimension).toBe('responsiveness');
 
-    for (const key of ['F34D2265', '4394AE21']) {
+    for (const key of [S['F34D2265'], S['4394AE21']]) {
       expect(cards.get(key)).toMatchObject({ verified: false, verification: null });
       expect('average' in (cards.get(key) ?? {})).toBe(false);
     }
@@ -451,11 +469,11 @@ describe('the fixture on the public surfaces (threshold render)', () => {
     const roster = await rosterContext(firm);
     expect(roster.type).toBe('roster');
     expect(roster.total).toBe(4);
-    expect(roster.recruiters.map(row => row.slug)).toEqual(['F34D2265', '766A8689', '4394AE21', '52A99B26']);
-    const nick = roster.recruiters.find(row => row.slug === '766A8689');
+    expect(roster.recruiters.map(row => row.slug)).toEqual([S['F34D2265'], S['766A8689'], S['4394AE21'], S['52A99B26']]);
+    const nick = roster.recruiters.find(row => row.slug === S['766A8689']);
     expect(nick?.average).toBeCloseTo(25 / 6, 10);
     expect(nick?.count).toBe(6);
-    for (const slug of ['F34D2265', '4394AE21'])
+    for (const slug of [S['F34D2265'], S['4394AE21']])
       expect('average' in (roster.recruiters.find(row => row.slug === slug) ?? {})).toBe(false);
   });
 
@@ -667,7 +685,7 @@ describe('the boot path on a real snapshot', () => {
       const refusal = await baseline();
       expect(refusal.code).toBe(1);
       expect(String(refusal.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 8, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 9, already applied 1');
       expect((await scratch.query(`SELECT count(*)::int AS n FROM public.rr8_metrics WHERE dimension = 'timeline_management'`)).rows[0].n).toBe(0);
 
       // 4. The boot after the migrate lands the fixture by itself.
@@ -693,7 +711,7 @@ describe('the boot path on a real snapshot', () => {
       const refusalAgain = await baseline();
       expect(refusalAgain.code).toBe(1);
       expect(String(refusalAgain.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 8, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 9, already applied 1');
       const fourth = await boot();
       expect(fourth).toContain('rr31-fixture: applied the deterministic fixture (9 fixture personas, 15 reviews)');
       expect(await rr31Users()).toBe(9);

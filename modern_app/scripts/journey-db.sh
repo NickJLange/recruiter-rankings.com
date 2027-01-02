@@ -78,7 +78,7 @@ node website/seed/preview-seed.mjs
 personas=$($PSQL -d "$JOURNEY_DB" -c "SELECT count(*)::int FROM rr20_demo_profiles WHERE fixture")
 approved=$($PSQL -d "$JOURNEY_DB" -c "SELECT count(DISTINCT s.contributor_id)::int
   FROM rr8_slots s JOIN rr8_reviews r ON r.id = s.current_review_id
-  WHERE s.recruiter_id = (SELECT id FROM recruiters WHERE public_slug = '2F684B7B')
+  WHERE s.recruiter_id = (SELECT recruiter_id FROM rr41_recruiter_legacy_slugs WHERE legacy_slug = '2F684B7B')
     AND r.status = 'approved' AND s.contributor_id NOT IN
       (SELECT user_id FROM rr8_quarantines WHERE lifted_at IS NULL)")
 if [[ "$personas" -lt 1 || "$approved" -ne 4 ]]; then

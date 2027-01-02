@@ -247,6 +247,15 @@ export async function legacyFirmSlug(id: string): Promise<string | null> {
   return rows[0] ? String(rows[0].public_slug) : null;
 }
 
+// Old /recruiter/<slug> links (RR-41 migration 0010, and the RR-31 fixture's
+// handles): the current slug, or null when the value was never a recorded legacy slug.
+export async function legacyRecruiterSlug(legacy: string): Promise<string | null> {
+  if (legacy.length > 64) return null;
+  const { rows } = await pool.query(`SELECT r.public_slug FROM rr41_recruiter_legacy_slugs l
+    JOIN recruiters r ON r.id = l.recruiter_id WHERE l.legacy_slug = $1 AND r.public_slug IS NOT NULL`, [legacy]);
+  return rows[0] ? String(rows[0].public_slug) : null;
+}
+
 export async function publicFirmProfile(slug: string): Promise<PublicProfile | null> {
   const id = await firmIdForSlug(slug);
   if (id === null) return null;

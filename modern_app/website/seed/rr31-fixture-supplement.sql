@@ -103,7 +103,7 @@ SELECT id::bigint AS firm_id FROM companies WHERE lower(name) = '5l labs' LIMIT 
 
 -- The four fixture recruiters, all APAC, at 5L Labs.
 INSERT INTO recruiters (name, public_slug, company_id, region, created_at, updated_at)
-SELECT t.name, t.slug, f.firm_id, 'APAC', '2026-09-15 09:00:00', '2026-09-15 09:00:00'
+SELECT t.name, rr_random_slug(), f.firm_id, 'APAC', '2026-09-15 09:00:00', '2026-09-15 09:00:00'
 FROM (VALUES
   (1, 'Nick Fang', '766A8689'),
   (2, 'Tomas Zhang', '52A99B26'),
@@ -120,7 +120,12 @@ FROM (VALUES
   (3, 'Elena Bhatt', 'F34D2265'),
   (4, 'Tomas Bhatt', '4394AE21')
 ) AS t(n, name, slug)
-JOIN recruiters r ON r.public_slug = t.slug;
+JOIN rr31_firm f ON true
+JOIN recruiters r ON r.name = t.name AND r.company_id = f.firm_id;
+
+-- RR-41: the legacy handles resolve to the minted slugs.
+INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id)
+SELECT slug, recruiter_id FROM rr31_recruiters;
 
 -- Six reviewer personas (Seed Reviewer 39-44), fixture so the picker offers
 -- them. Deterministic identifiers make a second run refuse, never double-insert.
@@ -192,9 +197,9 @@ JOIN inserted c ON c.recruiter_id = rc.recruiter_id;
 
 -- Approving a claim marks the listing verified, exactly like decideClaim.
 UPDATE recruiters SET verified_at = '2026-10-01 09:00:00', updated_at = '2026-10-01 09:00:00'
-WHERE public_slug = '766A8689';
+WHERE id = (SELECT recruiter_id FROM rr31_recruiters WHERE slug = '766A8689');
 UPDATE recruiters SET verified_at = '2026-10-06 10:00:00', updated_at = '2026-10-06 10:00:00'
-WHERE public_slug = '52A99B26';
+WHERE id = (SELECT recruiter_id FROM rr31_recruiters WHERE slug = '52A99B26');
 
 -- The audit trail in the exact shape claims.ts writes it: the claimant
 -- registers (claim_submitted, with the listing's name and slug in the notes),
@@ -202,9 +207,10 @@ WHERE public_slug = '52A99B26';
 -- submitted — that is the queue's actionable state.
 INSERT INTO rr8_audit_actions (action, actor_id, subject_type, subject_id, notes, created_at)
 SELECT 'claim_submitted', c.persona_id, 'ProfileClaim', c.claim_id,
-  json_build_object('recruiterId', c.recruiter_id, 'name', rc.name, 'slug', rc.slug), t.audit_at
+  json_build_object('recruiterId', c.recruiter_id, 'name', rc.name, 'slug', r.public_slug), t.audit_at
 FROM rr31_claims c
 JOIN rr31_recruiters rc ON rc.recruiter_id = c.recruiter_id
+JOIN recruiters r ON r.id = rc.recruiter_id
 JOIN (VALUES
   (1, '2026-09-28 09:00:00+00'::timestamptz),
   (2, '2026-10-03 10:00:00+00'::timestamptz),

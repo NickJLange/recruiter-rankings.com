@@ -28,6 +28,15 @@ export async function insertCompany(name: string): Promise<number> {
   return Number(r.rows[0].id);
 }
 
+// RR-41: the current slug behind a legacy recruiter handle (the RR-31 fixture's and
+// the snapshot's 8-hex slugs), read from the one table every surface redirects by.
+export async function recruiterSlug(legacy: string): Promise<string> {
+  const r = await pool.query(`SELECT r.public_slug FROM rr41_recruiter_legacy_slugs l
+    JOIN recruiters r ON r.id = l.recruiter_id WHERE l.legacy_slug = $1`, [legacy]);
+  if (!r.rows[0]) throw new Error(`no recruiter for legacy slug ${legacy}`);
+  return String(r.rows[0].public_slug);
+}
+
 // RR-41: the public slug a firm is addressed by on every public surface.
 export async function companySlug(id: number): Promise<string> {
   const r = await pool.query('SELECT public_slug FROM companies WHERE id = $1', [id]);

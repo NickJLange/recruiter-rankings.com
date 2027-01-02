@@ -1552,3 +1552,9 @@ ALTER TABLE ONLY public.experiences
 CREATE TABLE public.rr41_firm_legacy_ids (
   company_id bigint PRIMARY KEY REFERENCES public.companies(id) ON DELETE CASCADE
 );
+
+-- RR-41 (migration 0010): old recruiter slugs that redirect to the current one.
+CREATE TABLE public.rr41_recruiter_legacy_slugs (
+    legacy_slug character varying PRIMARY KEY,
+    recruiter_id bigint NOT NULL REFERENCES public.recruiters(id) ON DELETE CASCADE
+);

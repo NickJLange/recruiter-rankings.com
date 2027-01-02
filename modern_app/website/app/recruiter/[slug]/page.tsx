@@ -1,5 +1,5 @@
-import { notFound } from 'next/navigation';
-import { publicRecruiterProfile, firmContext } from '../../../listings';
+import { notFound, permanentRedirect } from 'next/navigation';
+import { publicRecruiterProfile, firmContext, legacyRecruiterSlug } from '../../../listings';
 import { quarterlyTrend } from '../../../../reviews/trends';
 import { publishedReplies } from '../../../../reviews/replies';
 import { ownerReplyPanel } from '../../../replies';
@@ -28,7 +28,12 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     publishedReplies(slug),
     resolveAppSession(),
   ]);
-  if (!profile) notFound();
+  if (!profile) {
+    // RR-41: an old 8-hex slug redirects permanently to the 128-bit one.
+    const current = await legacyRecruiterSlug(slug);
+    if (current) permanentRedirect(`/recruiter/${current}`);
+    notFound();
+  }
   // RR-29 Profile Context: the firm behind the recruiter, when there is one —
   // an independent recruiter shows only the Flash Tips card.
   const [ownerPanel, context] = await Promise.all([
