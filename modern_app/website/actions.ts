@@ -160,7 +160,7 @@ export async function registerRecruiterAction(form: FormData) {
       user,
       name: String(form.get('name') ?? ''),
       region,
-      firmId: firmIdRaw ? numberField(form, 'firmId') : undefined,
+      firmSlug: firmIdRaw || undefined,
       firmName: firmIdRaw ? undefined : String(form.get('firmName') ?? ''),
       linkedinUrl: String(form.get('linkedinUrl') ?? ''),
     }));
@@ -236,7 +236,7 @@ export async function submitReviewAction(form: FormData) {
   if (kind !== 'recruiter' && kind !== 'firm') back(path, 'Pick a recruiter or firm');
   const found = kind === 'recruiter'
     ? await pool.query('SELECT id::int AS id FROM recruiters WHERE public_slug = $1', [key])
-    : /^\d{1,15}$/.test(key) ? await pool.query('SELECT id::int AS id FROM companies WHERE id = $1', [Number(key)]) : { rows: [] };
+    : /^[0-9a-f]{32}$/.test(key) ? await pool.query('SELECT id::int AS id FROM companies WHERE public_slug = $1', [key]) : { rows: [] };
   if (!found.rows.length) back(path, 'That listing does not exist');
   const targetId = Number(found.rows[0].id);
   try {

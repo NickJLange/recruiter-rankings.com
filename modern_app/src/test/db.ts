@@ -28,6 +28,12 @@ export async function insertCompany(name: string): Promise<number> {
   return Number(r.rows[0].id);
 }
 
+// RR-41: the public slug a firm is addressed by on every public surface.
+export async function companySlug(id: number): Promise<string> {
+  const r = await pool.query('SELECT public_slug FROM companies WHERE id = $1', [id]);
+  return String(r.rows[0].public_slug);
+}
+
 export async function insertRecruiter(
   attrs: { name: string; slug: string; companyId?: number; region?: string }
 ): Promise<number> {

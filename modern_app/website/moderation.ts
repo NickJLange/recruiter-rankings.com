@@ -27,7 +27,7 @@ export async function pendingReviews(limit = 100): Promise<PendingReview[]> {
       (SELECT json_object_agg(dimension, score) FROM rr8_metrics m WHERE m.review_id = r.id) AS dimensions,
       COALESCE(p.display_name, 'user ' || s.contributor_id::text) AS contributor_name,
       CASE WHEN s.recruiter_id IS NOT NULL THEN 'recruiter' ELSE 'firm' END AS target_kind,
-      COALESCE(rec.name, c.name) AS target_name, COALESCE(rec.public_slug, s.company_id::text) AS target_key
+      COALESCE(rec.name, c.name) AS target_name, COALESCE(rec.public_slug, c.public_slug) AS target_key
     FROM rr8_reviews r
     JOIN rr8_slots s ON s.id = r.slot_id
     LEFT JOIN rr20_demo_profiles p ON p.user_id = s.contributor_id
@@ -57,7 +57,7 @@ export async function publishedReviews(limit = 25): Promise<PendingReview[]> {
       (SELECT json_object_agg(dimension, score) FROM rr8_metrics m WHERE m.review_id = r.id) AS dimensions,
       COALESCE(p.display_name, 'user ' || s.contributor_id::text) AS contributor_name,
       CASE WHEN s.recruiter_id IS NOT NULL THEN 'recruiter' ELSE 'firm' END AS target_kind,
-      COALESCE(rec.name, c.name) AS target_name, COALESCE(rec.public_slug, s.company_id::text) AS target_key
+      COALESCE(rec.name, c.name) AS target_name, COALESCE(rec.public_slug, c.public_slug) AS target_key
     FROM rr8_reviews r
     JOIN rr8_slots s ON s.id = r.slot_id
     LEFT JOIN rr20_demo_profiles p ON p.user_id = s.contributor_id

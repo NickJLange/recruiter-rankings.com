@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import pg from 'pg';
-import { pool, resetDb } from '../../src/test/db';
+import { pool, resetDb, companySlug } from '../../src/test/db';
 import { dropTestTables } from '../../src/test/db-guard';
 import { buildSupplementSql, drawNames, fixtureRecruiters, slugFor } from './rr31-generate.mjs';
 import { ensureRr31Fixture } from './rr31-fixture.mjs';
@@ -382,7 +382,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
     const hidden = {
       slug: 'F34D2265',
       displayName: 'Elena Bhatt',
-      meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmId: firm },
+      meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmSlug: await companySlug(firm) },
     };
     expect(await publicRecruiterProfile('F34D2265')).toEqual(hidden);
     expect(await publicJson('recruiter', 'F34D2265')).toEqual(hidden);
@@ -395,7 +395,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
     expect(await publicRecruiterProfile('4394AE21')).toEqual({
       slug: '4394AE21',
       displayName: 'Tomas Bhatt',
-      meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmId: firm },
+      meta: { region: 'APAC', verified: false, verification: null, companyName: '5L Labs', firmSlug: await companySlug(firm) },
     });
     const pending = await pool.query(`SELECT r.status FROM rr8_reviews r
       JOIN rr8_slots s ON s.id = r.slot_id JOIN recruiters x ON x.id = s.recruiter_id WHERE x.public_slug = '4394AE21'`);
@@ -403,7 +403,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
   });
 
   it('rolls 5L Labs up from its published recruiters only', async () => {
-    const profile = await publicFirmProfile(await firmId());
+    const profile = await publicFirmProfile(await companySlug(await firmId()));
     expect(profile).toMatchObject({ displayName: '5L Labs' });
     expect(profile?.count).toBe(6); // distinct contributors across both published siblings
     expect(profile?.average).toBeCloseTo(47 / 11, 10);
@@ -440,7 +440,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
       expect('average' in (cards.get(key) ?? {})).toBe(false);
     }
 
-    const firmCard = cards.get(String(firm));
+    const firmCard = cards.get(await companySlug(firm));
     expect(firmCard).toMatchObject({ kind: 'firm', name: '5L Labs', subtitle: 'Recruiting firm', region: 'APAC', size: 'Small company' });
     expect(firmCard?.average).toBeCloseTo(47 / 11, 10);
     expect(firmCard?.count).toBe(6);
@@ -461,7 +461,7 @@ describe('the fixture on the public surfaces (threshold render)', () => {
 
   it('names the firm behind a recruiter with only the published rollup', async () => {
     const firm = await firmId();
-    const context = await firmContext(firm);
+    const context = await firmContext(await companySlug(firm));
     expect(context?.type).toBe('firm');
     expect(context?.name).toBe('5L Labs');
     expect(context?.count).toBe(6);
@@ -667,7 +667,7 @@ describe('the boot path on a real snapshot', () => {
       const refusal = await baseline();
       expect(refusal.code).toBe(1);
       expect(String(refusal.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 7, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 8, already applied 1');
       expect((await scratch.query(`SELECT count(*)::int AS n FROM public.rr8_metrics WHERE dimension = 'timeline_management'`)).rows[0].n).toBe(0);
 
       // 4. The boot after the migrate lands the fixture by itself.
@@ -693,7 +693,7 @@ describe('the boot path on a real snapshot', () => {
       const refusalAgain = await baseline();
       expect(refusalAgain.code).toBe(1);
       expect(String(refusalAgain.stderr)).toContain('baseline refuses to record 0002');
-      expect((await migrate()).trim()).toBe('migrate: applied 7, already applied 1');
+      expect((await migrate()).trim()).toBe('migrate: applied 8, already applied 1');
       const fourth = await boot();
       expect(fourth).toContain('rr31-fixture: applied the deterministic fixture (9 fixture personas, 15 reviews)');
       expect(await rr31Users()).toBe(9);

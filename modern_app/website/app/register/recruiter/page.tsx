@@ -28,7 +28,7 @@ export default async function RegisterRecruiter({ searchParams }: { searchParams
       <h2>Only recruiter accounts can register listings</h2>
       <p className="hint">You are signed in as a {user.role === 'candidate' ? 'reviewer' : user.role}. Sign in with a recruiter-role account, or create one on the sign-in page.</p></section>
   </main>;
-  const firms = await pool.query('SELECT id::int AS id, name FROM companies ORDER BY name LIMIT 500');
+  const firms = await pool.query('SELECT public_slug, name FROM companies ORDER BY name LIMIT 500');
   return <main className="profile">
     <Link className="back" href="/">← &nbsp; Back to directory</Link>
     {bannerText(query.error) && <div className="banner error">{bannerText(query.error)}</div>}
@@ -51,7 +51,7 @@ export default async function RegisterRecruiter({ searchParams }: { searchParams
           <label htmlFor="firmId">Firm</label>
           <select id="firmId" name="firmId" defaultValue="">
             <option value="">Register a new firm…</option>
-            {firms.rows.map((firm: { id: number; name: string }) => <option key={firm.id} value={firm.id}>{firm.name}</option>)}
+            {firms.rows.map((firm: { public_slug: string; name: string }) => <option key={firm.public_slug} value={firm.public_slug}>{firm.name}</option>)}
           </select>
         </div>
         <div className="field">

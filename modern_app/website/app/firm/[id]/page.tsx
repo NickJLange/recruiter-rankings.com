@@ -1,5 +1,5 @@
-import { notFound } from 'next/navigation';
-import { publicFirmProfile, rosterContext } from '../../../listings';
+import { notFound, permanentRedirect } from 'next/navigation';
+import { firmIdForSlug, legacyFirmSlug, publicFirmProfile, rosterContext } from '../../../listings';
 import { quarterlyTrend } from '../../../../reviews/trends';
 import { resolveAppSession } from '../../../app-auth';
 import ProfileView from '../../profile';
@@ -15,16 +15,23 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function Page({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ submitted?: string; error?: string }> }) {
   const { id } = await params;
   const query = await searchParams;
-  if (!/^[1-9]\d{0,14}$/.test(id) || !Number.isSafeInteger(Number(id))) notFound();
+  // RR-41: /firm/<slug> is the only public address. A pre-RR-41 numeric link
+  // redirects permanently to the slug; any other id is not found.
+  const internalId = await firmIdForSlug(id);
+  if (internalId === null) {
+    const slug = await legacyFirmSlug(id);
+    if (slug) permanentRedirect(`/firm/${slug}`);
+    notFound();
+  }
   // The firm profile, its trend, the session and the roster are independent reads;
   // fetch them in one round instead of four in sequence.
   const [profile, trend, user, context] = await Promise.all([
-    publicFirmProfile(Number(id)),
-    quarterlyTrend('firm', Number(id)),
+    publicFirmProfile(id),
+    quarterlyTrend('firm', internalId),
     resolveAppSession(),
     // RR-30 Profile Context: the firm's listed roster, each recruiter linked with
     // its own published score.
-    rosterContext(Number(id)),
+    rosterContext(internalId),
   ]);
   if (!profile) notFound();
   return <>

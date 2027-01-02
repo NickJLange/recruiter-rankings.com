@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { insertCompany, insertRecruiter, pool, resetDb } from '../src/test/db';
+import { insertCompany, insertRecruiter, companySlug, pool, resetDb } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
 import { anonymousListing, moderate, submit, type Actor } from './reviews';
 import { approveAllFromBatch, importCsv, parseCsv, COLUMNS } from './bulk';
@@ -79,15 +79,15 @@ describe('RR-18 bulk import', () => {
     for (let i = 0; i < 10; i++) await pool.query('INSERT INTO rr8_submissions (contributor_id, submitted_at) VALUES ($1, clock_timestamp())', [candidates[5].userId]);
     const content = csv([
       // 1 (line 2): fully specified valid row against a firm.
-      row({ target_kind: 'firm', target: String(firm), contributor: 'rr20-bulk-1', overall: '5', occurred_at: '2026-11-28', outcome: 'hired', would_recommend: 'true', responsiveness: '5', role_clarity: '4' }),
+      row({ target_kind: 'firm', target: await companySlug(firm), contributor: 'rr20-bulk-1', overall: '5', occurred_at: '2026-11-28', outcome: 'hired', would_recommend: 'true', responsiveness: '5', role_clarity: '4' }),
       // 2: minimal valid row for a recruiter.
       row({ target_kind: 'recruiter', target: 'RR-0004', contributor: 'rr20-bulk-2', overall: '4', responsiveness: '4' }),
       // 3: unknown recruiter slug.
       row({ target_kind: 'recruiter', target: 'RR-9999', contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
-      // 4: unknown firm id.
-      row({ target_kind: 'firm', target: '999999999', contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
-      // 5: firm id that is not a number.
-      row({ target_kind: 'firm', target: 'abc', contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
+      // 4: unknown firm slug.
+      row({ target_kind: 'firm', target: '0'.repeat(32), contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
+      // 5: firm key that is not a public slug (a numeric id no longer resolves, RR-41).
+      row({ target_kind: 'firm', target: String(firm), contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
       // 6: bad target kind.
       row({ target_kind: 'company', target: 'RR-0004', contributor: 'rr20-bulk-3', overall: '4', responsiveness: '4' }),
       // 7: unknown contributor.
@@ -123,8 +123,8 @@ describe('RR-18 bulk import', () => {
     expect(report.rejected.map(({ line }) => line)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
     expect(report.rejected.map(({ reason }) => reason)).toEqual([
       'unknown recruiter "RR-9999"',
-      'unknown firm "999999999"',
-      'firm id must be a number',
+      `unknown firm "${'0'.repeat(32)}"`,
+      'firm must be given by its public slug',
       'target_kind must be recruiter or firm',
       'unknown contributor',
       'contributor is not a reviewer',

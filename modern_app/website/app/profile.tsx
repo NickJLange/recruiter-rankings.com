@@ -81,7 +81,7 @@ export default function ProfileView({ profile, trend, kind, url, user, submitKey
             : meta?.verification === 'moderator'
               ? <span className="badge verified">Moderator Approved (No IDP)</span>
               : <span className="badge">Unclaimed profile</span>)}
-          {kind === 'Recruiter' && meta?.companyName && meta?.firmId && <> <Link className="badge" href={`/firm/${meta.firmId}`}>{meta.companyName} ↗</Link></>}
+          {kind === 'Recruiter' && meta?.companyName && meta?.firmSlug && <> <Link className="badge" href={`/firm/${meta.firmSlug}`}>{meta.companyName} ↗</Link></>}
         </p>
         {/* The quiet path into private intake: the feedback form preselects this
             listing from the reference, ready for a correction or takedown. */}
@@ -168,7 +168,7 @@ export default function ProfileView({ profile, trend, kind, url, user, submitKey
           <p>Reviews about this recruiter also roll up into {context.name}, which carries its own score once enough candidates have rated the firm itself or its recruiters.</p>
           {/* RR-32: the link text and the firm's score share one flex row —
               name left, score right — so they never collide on a narrow card. */}
-          <Link className="context-link" href={`/firm/${context.firmId}`}>
+          <Link className="context-link" href={`/firm/${context.firmSlug}`}>
             <span className="context-pair">
               View {possessive(context.name)} profile ↗
               {context.average !== undefined && context.count !== undefined &&

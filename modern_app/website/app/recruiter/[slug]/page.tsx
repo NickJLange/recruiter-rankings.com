@@ -33,7 +33,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   // an independent recruiter shows only the Flash Tips card.
   const [ownerPanel, context] = await Promise.all([
     user ? ownerReplyPanel(user, slug) : null,
-    profile.meta?.firmId ? firmContext(profile.meta.firmId) : null,
+    profile.meta?.firmSlug ? firmContext(profile.meta.firmSlug) : null,
   ]);
   return <>
     {bannerText(query.error) && <div className="banner error">{bannerText(query.error)}</div>}

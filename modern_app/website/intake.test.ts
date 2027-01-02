@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { pool, resetDb, insertCompany, insertRecruiter } from '../src/test/db';
+import { pool, resetDb, insertCompany, insertRecruiter, companySlug } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
 import {
   INTAKE_KINDS, INTAKE_LIMIT, INTAKE_GLOBAL_LIMIT, MESSAGE_MAX, CONTACT_MAX, RETENTION_DAYS,
@@ -70,7 +70,7 @@ describe('RR-9 private intake store', () => {
     await submitIntake(base({ message: scriptMessage, contact: 'blue-owl@example.net' }));
     const reviewer = session(await insertUser('candidate'), 'candidate');
     await submitIntake(base({ user: reviewer, kind: 'correction', reference: `recruiter:${slug}`, message: 'The headline rate is EUR 90k, not 80k.\nSecond line.' }));
-    await submitIntake(base({ kind: 'takedown', reference: `firm:${companyId}`, message: 'This so-called firm is fictional' }));
+    await submitIntake(base({ kind: 'takedown', reference: `firm:${await companySlug(companyId)}`, message: 'This so-called firm is fictional' }));
 
     const stored = await intakeRows();
     expect(stored).toHaveLength(3);
@@ -92,7 +92,7 @@ describe('RR-9 private intake store', () => {
     const messageSentinel = `RR9-MSG-91d4-blue-owl-correction`;
     const contactSentinel = 'RR9-CONTACT-91d4@example.net';
     await submitIntake(base({ kind: 'correction', reference: `recruiter:${slug}`, message: messageSentinel, contact: contactSentinel }));
-    await submitIntake(base({ kind: 'takedown', reference: `firm:${companyId}`, message: `takedown of ${messageSentinel}` }));
+    await submitIntake(base({ kind: 'takedown', reference: `firm:${await companySlug(companyId)}`, message: `takedown of ${messageSentinel}` }));
 
     // Positive control first: the owner queue does hold the exact private text.
     const queue = JSON.stringify(await ownerIntakeQueue());
@@ -104,9 +104,9 @@ describe('RR-9 private intake store', () => {
     const surfaces: [string, unknown][] = [
       ['directory', (await directoryEntries()).entries],
       ['recruiter profile', await publicRecruiterProfile(slug)],
-      ['firm profile', await publicFirmProfile(companyId)],
+      ['firm profile', await publicFirmProfile(await companySlug(companyId))],
       ['recruiter json', await publicJson('recruiter', slug)],
-      ['firm json', await publicJson('firm', companyId)],
+      ['firm json', await publicJson('firm', await companySlug(companyId))],
       ['sitemap', await sitemapEntries()],
     ];
     for (const [name, value] of surfaces) {

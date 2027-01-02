@@ -45,7 +45,7 @@ describe('RR-7 recruiter registration', () => {
     await expect(registerRecruiterListing(registration({ name: '  A  ' }))).rejects.toThrow('name');
     await expect(registerRecruiterListing(registration({ region: 'Mars' }))).rejects.toThrow('region');
     await expect(registerRecruiterListing(registration({ linkedinUrl: 'https://example.com/in/alex' }))).rejects.toThrow('LinkedIn');
-    await expect(registerRecruiterListing(registration({ firmId: 999 }))).rejects.toThrow('Unknown firm');
+    await expect(registerRecruiterListing(registration({ firmSlug: 'f'.repeat(32) }))).rejects.toThrow('Unknown firm');
     expect((await pool.query('SELECT count(*)::int AS count FROM recruiters')).rows[0].count).toBe(0);
   });
 
@@ -81,7 +81,7 @@ describe('RR-7 recruiter registration', () => {
     const first = await registerRecruiterListing(registration({ firmName: 'northwind talent' }));
     expect((await pool.query('SELECT count(*)::int AS count FROM companies')).rows[0].count).toBe(1);
     expect((await pool.query('SELECT company_id::int AS company_id FROM recruiters WHERE id = $1', [first.recruiterId])).rows[0].company_id).toBe(firmId);
-    await registerRecruiterListing(registration({ firmId, region: 'APAC', name: 'Sam Second' }));
+    await registerRecruiterListing(registration({ firmSlug: (await pool.query('SELECT public_slug FROM companies WHERE id = $1', [firmId])).rows[0].public_slug, region: 'APAC', name: 'Sam Second' }));
     expect((await pool.query('SELECT count(*)::int AS count FROM companies')).rows[0].count).toBe(1);
     // Each region from a fresh recruiter account: listing creation is capped per user (RR-36).
     for (const region of REGIONS) {

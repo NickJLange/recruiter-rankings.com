@@ -95,11 +95,9 @@ export async function submitIntake({ user, kind, reference, message, contact, pe
     const [packedKind, ...rest] = rawReference.split(':');
     targetKey = rest.join(':');
     if ((packedKind === 'recruiter' || packedKind === 'firm') && targetKey) {
-      // Firm ids are numeric and in range; refuse anything else here so a malformed
-      // reference can never surface a raw Postgres error, the same way reviews/bulk.ts
-      // validates its rows.
-      if (packedKind === 'firm' &&
-        (!/^\d+$/.test(targetKey) || !Number.isSafeInteger(Number(targetKey)) || Number(targetKey) <= 0)) {
+      // Firm references carry the 128-bit public slug (RR-41); refuse anything else
+      // here so a malformed reference never reaches the database.
+      if (packedKind === 'firm' && !/^[0-9a-f]{32}$/.test(targetKey)) {
         throw new UserError('Invalid listing reference');
       }
       targetKind = packedKind;
@@ -143,7 +141,7 @@ export async function submitIntake({ user, kind, reference, message, contact, pe
       if (!found.rowCount) throw new UserError('That listing does not exist');
       recruiterId = Number(found.rows[0].id);
     } else if (targetKind === 'firm') {
-      const found = await client.query('SELECT id FROM companies WHERE id = $1', [Number(targetKey)]);
+      const found = await client.query('SELECT id FROM companies WHERE public_slug = $1', [targetKey]);
       if (!found.rowCount) throw new UserError('That listing does not exist');
       companyId = Number(found.rows[0].id);
     }
@@ -203,7 +201,7 @@ const REQUEST_SELECT = `
               WHEN r.target_company_id IS NOT NULL THEN 'firm'
               ELSE 'site' END AS target_kind,
          COALESCE(rec.name, c.name, 'The whole site') AS target_name,
-         COALESCE(rec.public_slug, r.target_company_id::text) AS target_key,
+         COALESCE(rec.public_slug, c.public_slug) AS target_key,
          COALESCE(p.display_name, 'user ' || r.submitted_by::text, 'Anonymous') AS submitter_name
   FROM rr9_private_requests r
   LEFT JOIN recruiters rec ON rec.id = r.target_recruiter_id

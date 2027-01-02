@@ -132,7 +132,7 @@ export async function directoryEntries(filters: DirectoryFilters = {}, page = 1)
       AND ($4 = '' OR lower(COALESCE(c.size_bucket, '')) = lower($4))
       AND $5 IN ('', 'recruiter')
     UNION ALL
-    SELECT 'firm' AS kind, c.id::text AS key, c.name, 'Recruiting firm', c.region, c.size_bucket, true, c.id::int, NULL
+    SELECT 'firm' AS kind, c.public_slug AS key, c.name, 'Recruiting firm', c.region, c.size_bucket, true, c.id::int, NULL
     FROM companies c
     WHERE position(lower($1) in lower(c.name)) > 0
       AND ($2 = '' OR position(lower($2) in lower(c.name)) > 0)
@@ -198,23 +198,23 @@ export type ProfileMeta = {
   // 'linkedin', 'moderator' (approved without a linked identity provider), or null.
   verification: 'linkedin' | 'moderator' | null;
   companyName?: string;
-  firmId?: number;
+  // RR-41: the firm's public slug, never its sequential id.
+  firmSlug?: string;
 };
 async function recruiterMeta(slug: string): Promise<ProfileMeta | null> {
   const { rows } = await pool.query(`SELECT r.region, (${VERIFICATION_BASIS}) IS NOT NULL AS verified,
-      ${VERIFICATION_BASIS} AS verification, c.name AS company_name, c.id::int AS firm_id
+      ${VERIFICATION_BASIS} AS verification, c.name AS company_name, c.public_slug AS firm_slug
     FROM recruiters r LEFT JOIN companies c ON c.id = r.company_id WHERE r.public_slug = $1`, [slug]);
   if (!rows[0]) return null;
   const row = rows[0] as Record<string, unknown>;
   return { region: row.region ? String(row.region) : undefined, verified: Boolean(row.verified),
     verification: (row.verification as ProfileMeta['verification']) ?? null,
-    companyName: row.company_name ? String(row.company_name) : undefined, firmId: row.firm_id ? Number(row.firm_id) : undefined };
+    companyName: row.company_name ? String(row.company_name) : undefined, firmSlug: row.firm_slug ? String(row.firm_slug) : undefined };
 }
 
 // The JSON payload shares the store's thresholded output, plus identity metadata.
 export type PublicProfile = {
-  slug?: string;                 // recruiters
-  id?: number;                    // firms
+  slug?: string;                 // recruiters, and firms since RR-41 (never the numeric id)
   displayName: string;
   count?: number;                 // present only when the threshold is met
   average?: number;
@@ -230,20 +230,42 @@ export async function publicRecruiterProfile(slug: string): Promise<PublicProfil
   return { ...profile, meta: meta ?? undefined };
 }
 
-export async function publicFirmProfile(id: number): Promise<PublicProfile | null> {
+// RR-41: firms are public by a random 128-bit slug (32 lowercase hex). The store keeps
+// its internal numeric ids; this layer resolves the slug and never returns the id.
+export const FIRM_SLUG = /^[0-9a-f]{32}$/;
+export async function firmIdForSlug(slug: string): Promise<number | null> {
+  if (!FIRM_SLUG.test(slug)) return null;
+  const { rows } = await pool.query('SELECT id::int AS id FROM companies WHERE public_slug = $1', [slug]);
+  return rows[0] ? Number(rows[0].id) : null;
+}
+// Old /firm/<id> links: only ids that were public before RR-41 resolve, so the
+// redirect never turns a firm created later into an enumerable id.
+export async function legacyFirmSlug(id: string): Promise<string | null> {
+  if (!/^[1-9]\d{0,14}$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
+  const { rows } = await pool.query(`SELECT c.public_slug FROM rr41_firm_legacy_ids l
+    JOIN companies c ON c.id = l.company_id WHERE l.company_id = $1`, [Number(id)]);
+  return rows[0] ? String(rows[0].public_slug) : null;
+}
+
+export async function publicFirmProfile(slug: string): Promise<PublicProfile | null> {
+  const id = await firmIdForSlug(slug);
+  if (id === null) return null;
   const profile = await anonymousFirmListing(id);
-  return profile;
+  if (!profile) return null;
+  const { id: _internal, ...rest } = profile as typeof profile & { id?: number };
+  void _internal;
+  return { slug, ...rest };
 }
 
 // JSON surfaces mirror the HTML exactly: identity always, aggregates only past the threshold.
 export async function publicJson(kind: 'recruiter' | 'firm', identifier: string | number) {
-  return kind === 'recruiter' ? publicRecruiterProfile(String(identifier)) : publicFirmProfile(Number(identifier));
+  return kind === 'recruiter' ? publicRecruiterProfile(String(identifier)) : publicFirmProfile(String(identifier));
 }
 
 export async function sitemapEntries(): Promise<{ kind: 'recruiter' | 'firm'; key: string }[]> {
   // The sitemap lists public profile pages; aggregates stay thresholded by the store.
   const { rows } = await pool.query(`SELECT 'recruiter' AS kind, public_slug AS key FROM recruiters WHERE public_slug IS NOT NULL
-    UNION ALL SELECT 'firm' AS kind, id::text AS key FROM companies ORDER BY key LIMIT 5000`);
+    UNION ALL SELECT 'firm' AS kind, public_slug AS key FROM companies ORDER BY key LIMIT 5000`);
   return rows.map((row: Record<string, unknown>) => ({ kind: row.kind as 'recruiter' | 'firm', key: String(row.key) }));
 }
 
@@ -253,18 +275,18 @@ export async function sitemapEntries(): Promise<{ kind: 'recruiter' | 'firm'; ke
 // published score. The note copy lives in the profile view.
 export type RosterEntry = { slug: string; name: string; average?: number; count?: number };
 export type ProfileContext =
-  | { type: 'firm'; firmId: number; name: string; average?: number; count?: number }
+  | { type: 'firm'; firmSlug: string; name: string; average?: number; count?: number }
   | { type: 'roster'; recruiters: RosterEntry[]; total: number };
 
 // The firm behind a recruiter profile: its name, and its aggregate only when
 // the store already publishes it. A below-threshold firm shares its name and
 // nothing else — the same threshold as every public surface.
-export async function firmContext(firmId: number): Promise<Extract<ProfileContext, { type: 'firm' }> | null> {
-  const profile = await publicFirmProfile(firmId);
+export async function firmContext(firmSlug: string): Promise<Extract<ProfileContext, { type: 'firm' }> | null> {
+  const profile = await publicFirmProfile(firmSlug);
   if (!profile) return null;
   return {
     type: 'firm',
-    firmId,
+    firmSlug,
     name: profile.displayName,
     ...(profile.average !== undefined && profile.count !== undefined
       ? { average: profile.average, count: profile.count }
@@ -312,7 +334,7 @@ export type ListingOption = { kind: 'recruiter' | 'firm'; key: string; name: str
 export async function listingOptions(): Promise<ListingOption[]> {
   const { rows } = await pool.query(`SELECT 'recruiter' AS kind, public_slug AS key, name
     FROM recruiters WHERE public_slug IS NOT NULL
-    UNION ALL SELECT 'firm', id::text, name FROM companies ORDER BY name LIMIT 500`);
+    UNION ALL SELECT 'firm', public_slug, name FROM companies ORDER BY name LIMIT 500`);
   return rows.map((row: Record<string, unknown>) =>
     ({ kind: row.kind as ListingOption['kind'], key: String(row.key), name: String(row.name) }));
 }
@@ -337,10 +359,10 @@ export function splitPublishedRows<Row>(rows: readonly Row[], average: (row: Row
 // the same both-present rule the profile's firm link already gates on. The
 // synthetic disclosure is the eyebrow's job ("… profile · synthetic"), not this
 // line's. Pure so the exact strings are pinned by tests.
-export type SubtitleMeta = Pick<ProfileMeta, 'region' | 'companyName' | 'firmId'>;
+export type SubtitleMeta = Pick<ProfileMeta, 'region' | 'companyName' | 'firmSlug'>;
 export function profileSubtitle(kind: 'Recruiter' | 'Firm', meta?: SubtitleMeta): string {
   const region = meta?.region ? ` · ${meta.region}` : '';
   if (kind === 'Firm') return `Recruiting firm · Fictional listing${region}`;
-  const at = meta?.companyName && meta?.firmId ? `Recruiter at ${meta.companyName}` : 'Independent recruiter';
+  const at = meta?.companyName && meta?.firmSlug ? `Recruiter at ${meta.companyName}` : 'Independent recruiter';
   return `${at}${region}`;
 }

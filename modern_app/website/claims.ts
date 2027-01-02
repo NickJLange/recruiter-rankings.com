@@ -16,12 +16,12 @@ function audit(client: PoolClient, action: string, actorId: number, claimId: num
     VALUES ($1, $2, 'ProfileClaim', $3, $4)`, [action, actorId, claimId, JSON.stringify(notes)]);
 }
 
-export type Registration = { user: SessionUser; name: string; region: string; firmId?: number; firmName?: string; linkedinUrl?: string };
+export type Registration = { user: SessionUser; name: string; region: string; firmSlug?: string; firmName?: string; linkedinUrl?: string };
 
 export const CLAIM_LIMIT = 3;
 export const CLAIM_WINDOW_HOURS = 24;
 
-export async function registerRecruiterListing({ user, name, region, firmId, firmName, linkedinUrl }: Registration) {
+export async function registerRecruiterListing({ user, name, region, firmSlug, firmName, linkedinUrl }: Registration) {
   if (user.role !== 'recruiter') throw new UserError('Forbidden');
   const trimmedName = name.trim().slice(0, 60);
   if (trimmedName.length < 2) throw new UserError('A listing name is required');
@@ -37,8 +37,14 @@ export async function registerRecruiterListing({ user, name, region, firmId, fir
       `SELECT count(*)::int AS count FROM profile_claims
        WHERE user_id = $1 AND created_at > now() - ($2 || ' hours')::interval`, [user.userId, CLAIM_WINDOW_HOURS]);
     if (recent.rows[0].count >= CLAIM_LIMIT) throw new UserError('Too many new listings right now; try again later');
-    let companyId = firmId ?? null;
-    if (companyId === null && firmName?.trim()) {
+    let companyId: number | null = null;
+    if (firmSlug) {
+      // RR-41: the picker carries the firm's public slug, never its sequential id.
+      const exists = /^[0-9a-f]{32}$/.test(firmSlug)
+        ? await client.query('SELECT id FROM companies WHERE public_slug = $1', [firmSlug]) : { rowCount: 0, rows: [] };
+      if (!exists.rowCount) throw new UserError('Unknown firm');
+      companyId = Number(exists.rows[0].id);
+    } else if (firmName?.trim()) {
       const firm = firmName.trim().slice(0, 60);
       const existing = await client.query('SELECT id FROM companies WHERE lower(name) = lower($1)', [firm]);
       companyId = existing.rowCount ? Number(existing.rows[0].id) : null;
@@ -46,9 +52,6 @@ export async function registerRecruiterListing({ user, name, region, firmId, fir
         const created = await client.query('INSERT INTO companies (name, created_at, updated_at) VALUES ($1, now(), now()) RETURNING id', [firm]);
         companyId = Number(created.rows[0].id);
       }
-    } else if (companyId !== null) {
-      const exists = await client.query('SELECT id FROM companies WHERE id = $1', [companyId]);
-      if (!exists.rowCount) throw new UserError('Unknown firm');
     }
     // 8-hex public slug, like the legacy seed; retry on a collision.
     let slug = '';

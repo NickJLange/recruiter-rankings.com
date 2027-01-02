@@ -58,8 +58,8 @@ async function resolveTarget(client: PoolClient, kind: string, key: string): Pro
     return { kind: 'recruiter', id: Number(found.rows[0].id) };
   }
   if (kind === 'firm') {
-    if (!/^\d+$/.test(key)) throw new UserError('firm id must be a number');
-    const found = await client.query('SELECT id FROM companies WHERE id = $1', [Number(key)]);
+    if (!/^[0-9a-f]{32}$/.test(key)) throw new UserError('firm must be given by its public slug');
+    const found = await client.query('SELECT id FROM companies WHERE public_slug = $1', [key]);
     if (!found.rowCount) throw new UserError(`unknown firm "${key}"`);
     return { kind: 'firm', id: Number(found.rows[0].id) };
   }

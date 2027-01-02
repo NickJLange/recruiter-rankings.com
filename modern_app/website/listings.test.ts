@@ -1,15 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { insertCompany, insertRecruiter, pool, resetDb } from '../src/test/db';
+import { insertCompany, insertRecruiter, companySlug, pool, resetDb } from '../src/test/db';
 import { dropTestTables } from '../src/test/db-guard';
 import { moderate, submit, submitFirm, type Actor } from '../reviews/reviews';
-import { directoryEntries, directoryFacets, directoryHref, firmFilterSuggestion, normalizeDirectoryFilters, publicRecruiterProfile, publicFirmProfile, publicJson, sitemapEntries, firmContext, rosterContext, listingOptions, splitPublishedRows, profileSubtitle } from './listings';
+import { directoryEntries, directoryFacets, directoryHref, firmFilterSuggestion, normalizeDirectoryFilters, publicRecruiterProfile, publicFirmProfile, publicJson, sitemapEntries, firmContext, firmIdForSlug, legacyFirmSlug, rosterContext, listingOptions, splitPublishedRows, profileSubtitle } from './listings';
 import { GET as directoryApi } from './app/api/directory/route';
+import { GET as firmApi } from './app/api/firm/[id]/route';
 import robots from './app/robots';
 import { origin } from './app/origin';
 
 const SLUG = 'ab12cd34';
 let firmId: number;
+let firmSlug: string;
 let candidates: Actor[] = [];
 let moderator: Actor;
 
@@ -24,6 +26,7 @@ beforeEach(async () => {
   await resetDb();
   await insertRecruiter({ name: 'Synthetic Name', slug: SLUG });
   firmId = await insertCompany('Synthetic Firm');
+  firmSlug = await companySlug(firmId);
   const users = await pool.query(`INSERT INTO users (email_hmac, role, created_at, updated_at)
     SELECT 'rr20-listings-' || n, CASE WHEN n = 7 THEN 'moderator' ELSE 'candidate' END, now(), now()
     FROM generate_series(1, 7) n RETURNING id, role`);
@@ -55,18 +58,18 @@ describe('threshold on every public surface', () => {
     const meta = { verified: false, verification: null };
     const hiddenProfile = { slug: SLUG, displayName: 'Synthetic Name', meta };
     expect(await publicRecruiterProfile(SLUG)).toEqual(hiddenProfile);
-    expect(await publicFirmProfile(firmId)).toEqual({ id: firmId, displayName: 'Synthetic Firm' });
+    expect(await publicFirmProfile(await companySlug(firmId))).toEqual({ slug: await companySlug(firmId), displayName: 'Synthetic Firm' });
     expect(await publicJson('recruiter', SLUG)).toEqual(hiddenProfile);
-    expect(await publicJson('firm', firmId)).toEqual({ id: firmId, displayName: 'Synthetic Firm' });
+    expect(await publicJson('firm', await companySlug(firmId))).toEqual({ slug: await companySlug(firmId), displayName: 'Synthetic Firm' });
     // No directory card, JSON directory entry, sitemap key or firm row leaks a count or average.
     expect((await directoryEntries()).entries.find(entry => entry.key === SLUG)).toMatchObject({ name: 'Synthetic Name', verified: false });
     expect((await directoryEntries()).entries.find(entry => entry.key === SLUG)).not.toHaveProperty('average');
     expect((await directoryEntries()).entries.find(entry => entry.key === SLUG)).not.toHaveProperty('topTrait');
     expect((await directoryEntries({ q: 'synthetic firm' })).entries).toEqual([
-      { kind: 'firm', key: String(firmId), name: 'Synthetic Firm', subtitle: 'Recruiting firm', verified: true, verification: null },
+      { kind: 'firm', key: firmSlug, name: 'Synthetic Firm', subtitle: 'Recruiting firm', verified: true, verification: null },
     ]);
     expect(await sitemapEntries()).toContainEqual({ kind: 'recruiter', key: SLUG });
-    expect(await sitemapEntries()).toContainEqual({ kind: 'firm', key: String(firmId) });
+    expect(await sitemapEntries()).toContainEqual({ kind: 'firm', key: firmSlug });
   });
 
   it('publishes aggregates on every surface once the threshold is met', async () => {
@@ -74,8 +77,8 @@ describe('threshold on every public surface', () => {
     await approveFirst('firm', 5);
     expect(await publicRecruiterProfile(SLUG)).toMatchObject({ count: 5, average: 4, dimensions: { responsiveness: 4, role_clarity: 4 } });
     expect(await publicJson('recruiter', SLUG)).toMatchObject({ count: 5, average: 4 });
-    expect(await publicJson('firm', firmId)).toMatchObject({ count: 5, average: 5 });
-    expect(await publicFirmProfile(firmId)).toMatchObject({ count: 5, average: 5 });
+    expect(await publicJson('firm', await companySlug(firmId))).toMatchObject({ count: 5, average: 5 });
+    expect(await publicFirmProfile(await companySlug(firmId))).toMatchObject({ count: 5, average: 5 });
     expect((await directoryEntries()).entries.find(entry => entry.key === SLUG)).toMatchObject({ average: 4, count: 5, verified: false });
   });
 
@@ -111,7 +114,7 @@ describe('threshold on every public surface', () => {
       topTrait: { dimension: 'responsiveness', average: 4 },
     });
     // A firm card never carries a trait, even when it publishes.
-    expect(entries.find(entry => entry.key === String(firmId))).not.toHaveProperty('topTrait');
+    expect(entries.find(entry => entry.key === firmSlug)).not.toHaveProperty('topTrait');
   });
 
   it('reflects verification and firm membership in profile metadata', async () => {
@@ -119,9 +122,9 @@ describe('threshold on every public surface', () => {
     const profile = await publicRecruiterProfile(SLUG);
     // A legacy verified_at marker (the old LinkedIn verification flow) reads as
     // LinkedIn-verified even with no claim in the new store.
-    expect(profile?.meta).toEqual({ region: 'EU', verified: true, verification: 'linkedin', companyName: 'Synthetic Firm', firmId });
+    expect(profile?.meta).toEqual({ region: 'EU', verified: true, verification: 'linkedin', companyName: 'Synthetic Firm', firmSlug });
     await pool.query('UPDATE recruiters SET verified_at = NULL WHERE public_slug = $1', [SLUG]);
-    expect((await publicRecruiterProfile(SLUG))?.meta).toEqual({ region: 'EU', verified: false, verification: null, companyName: 'Synthetic Firm', firmId });
+    expect((await publicRecruiterProfile(SLUG))?.meta).toEqual({ region: 'EU', verified: false, verification: null, companyName: 'Synthetic Firm', firmSlug });
   });
 
   // Inserts an ownership claim directly, the way a decided registration leaves it:
@@ -194,20 +197,20 @@ async function allKeys(filters: Parameters<typeof directoryEntries>[0]) {
 
 describe('directory joined filters and pagination', () => {
   it('narrows by kind, region, company and firm size, and carries identity fields', async () => {
-    await seedDirectory();
-    expect(await allKeys({ q: '', kind: 'firm', region: '', company: '', size: '' })).toEqual([`firm:${firmId}`, 'firm:2']);
+    const enterprise = `firm:${await companySlug(await seedDirectory())}`;
+    expect(await allKeys({ q: '', kind: 'firm', region: '', company: '', size: '' })).toEqual([`firm:${firmSlug}`, enterprise].sort());
     expect(await allKeys({ q: '', kind: 'recruiter', region: '', company: '', size: '' })).toHaveLength(32);
 
     // Region matches the recruiter's own region and the firm's own region; region
     // and size match exactly (case-insensitively), like the facet selects do.
-    expect(await allKeys({ q: '', kind: '', region: 'eu', company: '', size: '' })).toEqual([`firm:${firmId}`, `recruiter:${SLUG}`]);
+    expect(await allKeys({ q: '', kind: '', region: 'eu', company: '', size: '' })).toEqual([`firm:${firmSlug}`, `recruiter:${SLUG}`]);
     // A NUL byte is stripped before it can reach Postgres, which rejects 0x00.
-    expect(await allKeys({ q: '', kind: '', region: 'EU\u0000', company: '', size: '' })).toEqual([`firm:${firmId}`, `recruiter:${SLUG}`]);
+    expect(await allKeys({ q: '', kind: '', region: 'EU\u0000', company: '', size: '' })).toEqual([`firm:${firmSlug}`, `recruiter:${SLUG}`]);
     // Company matches the recruiter's firm and the firm's own name.
-    expect(await allKeys({ q: '', kind: '', region: '', company: 'synthetic', size: '' })).toEqual([`firm:${firmId}`, `recruiter:${SLUG}`]);
-    expect(await allKeys({ q: '', kind: '', region: '', company: 'enterprise', size: '' })).toEqual(['firm:2']);
+    expect(await allKeys({ q: '', kind: '', region: '', company: 'synthetic', size: '' })).toEqual([`firm:${firmSlug}`, `recruiter:${SLUG}`]);
+    expect(await allKeys({ q: '', kind: '', region: '', company: 'enterprise', size: '' })).toEqual([enterprise]);
     // Firm size matches the firm and the recruiter's company, case-insensitively.
-    expect(await allKeys({ q: '', kind: '', region: '', company: '', size: 'small company' })).toEqual([`firm:${firmId}`, `recruiter:${SLUG}`]);
+    expect(await allKeys({ q: '', kind: '', region: '', company: '', size: 'small company' })).toEqual([`firm:${firmSlug}`, `recruiter:${SLUG}`]);
     // Partial facet values no longer match anything, now that region and size are exact.
     expect(await allKeys({ q: '', kind: '', region: 'E', company: '', size: '' })).toEqual([]);
     expect(await allKeys({ q: '', kind: '', region: '', company: '', size: 'company' })).toEqual([]);
@@ -220,7 +223,7 @@ describe('directory joined filters and pagination', () => {
 
   it('combines filters and keeps every result matching all of them', async () => {
     await seedDirectory();
-    expect(await allKeys({ q: 'synthetic', kind: 'firm', region: 'eu', company: '', size: '' })).toEqual([`firm:${firmId}`]);
+    expect(await allKeys({ q: 'synthetic', kind: 'firm', region: 'eu', company: '', size: '' })).toEqual([`firm:${firmSlug}`]);
     expect(await allKeys({ q: 'synthetic', kind: 'recruiter', region: 'us', company: '', size: '' })).toEqual([]);
     expect(await allKeys({ q: 'batch', kind: '', region: 'us', company: '', size: '' })).toHaveLength(30);
     expect(await allKeys({ q: 'batch recruiter', kind: '', region: '', company: '', size: 'enterprise' })).toEqual([]);
@@ -387,9 +390,9 @@ describe('firm rollup aggregates in the directory (RR-10)', () => {
     // them once — never the rows (RR-29 owner decision).
     expect(card).toMatchObject({ kind: 'firm', average: 4, count: 5 });
     // The firm profile and JSON surfaces agree with the directory card.
-    const profile = await publicFirmProfile(rollupFirm);
+    const profile = await publicFirmProfile(await companySlug(rollupFirm));
     expect(profile).toMatchObject({ average: 4, count: 5 });
-    expect(await publicJson('firm', rollupFirm)).toMatchObject({ average: 4, count: 5 });
+    expect(await publicJson('firm', await companySlug(rollupFirm))).toMatchObject({ average: 4, count: 5 });
   });
 
   it('never publishes a firm rollup from fewer than five distinct contributors, however many reviews', async () => {
@@ -410,7 +413,7 @@ describe('firm rollup aggregates in the directory (RR-10)', () => {
     expect(card).toBeDefined();               // the firm is listed...
     expect(card!.average).toBeUndefined();    // ...but its rollup stays private
     expect(card!.count).toBeUndefined();
-    expect(await publicFirmProfile(sparseFirm)).not.toHaveProperty('average');
+    expect(await publicFirmProfile(await companySlug(sparseFirm))).not.toHaveProperty('average');
   });
 });
 
@@ -489,16 +492,16 @@ describe('robots.txt', () => {
 describe('profile context and listing options (RR-29)', () => {
   it('names a below-threshold firm without its score', async () => {
     await approveFirst('firm', 4);
-    expect(await firmContext(firmId)).toEqual({ type: 'firm', firmId, name: 'Synthetic Firm' });
+    expect(await firmContext(await companySlug(firmId))).toEqual({ type: 'firm', firmSlug: await companySlug(firmId), name: 'Synthetic Firm' });
   });
 
   it('carries the firm score only once the store publishes it', async () => {
     await approveFirst('firm', 5);
-    expect(await firmContext(firmId)).toEqual({ type: 'firm', firmId, name: 'Synthetic Firm', average: 5, count: 5 });
+    expect(await firmContext(await companySlug(firmId))).toEqual({ type: 'firm', firmSlug: await companySlug(firmId), name: 'Synthetic Firm', average: 5, count: 5 });
   });
 
   it('returns null for a firm that does not exist', async () => {
-    expect(await firmContext(firmId + 1000)).toBeNull();
+    expect(await firmContext('0'.repeat(32))).toBeNull();
   });
 
   it('lists only this firm\'s listed recruiters, ordered by name', async () => {
@@ -572,7 +575,7 @@ describe('profile context and listing options (RR-29)', () => {
     // Rows stay free of internal ids: they flow into the client picker.
     expect(await listingOptions()).toEqual([
       { kind: 'recruiter', key: 'picked-one', name: 'Picked One' },
-      { kind: 'firm', key: String(firmId), name: 'Synthetic Firm' },
+      { kind: 'firm', key: firmSlug, name: 'Synthetic Firm' },
       { kind: 'recruiter', key: SLUG, name: 'Synthetic Name' },
     ]);
   });
@@ -597,8 +600,8 @@ describe('splitPublishedRows (RR-29)', () => {
 
 describe('profile subtitle (RR-32)', () => {
   it('names the firm a recruiter belongs to, region appended when present', () => {
-    expect(profileSubtitle('Recruiter', { region: 'APAC', companyName: '5L Labs', firmId: 16 })).toBe('Recruiter at 5L Labs · APAC');
-    expect(profileSubtitle('Recruiter', { companyName: '5L Labs', firmId: 16 })).toBe('Recruiter at 5L Labs');
+    expect(profileSubtitle('Recruiter', { region: 'APAC', companyName: '5L Labs', firmSlug: 'a'.repeat(32) })).toBe('Recruiter at 5L Labs · APAC');
+    expect(profileSubtitle('Recruiter', { companyName: '5L Labs', firmSlug: 'a'.repeat(32) })).toBe('Recruiter at 5L Labs');
   });
 
   it('says independent only when there is no firm', () => {
@@ -613,5 +616,49 @@ describe('profile subtitle (RR-32)', () => {
   it('keeps the firm subtitle exactly as it was', () => {
     expect(profileSubtitle('Firm', { region: 'APAC' })).toBe('Recruiting firm · Fictional listing · APAC');
     expect(profileSubtitle('Firm')).toBe('Recruiting firm · Fictional listing');
+  });
+});
+
+// RR-41: firms were public by their sequential id, so /firm/1, /firm/2, ... walked
+// every firm. The slug is the only public address; an old numeric link redirects
+// only for firms that existed before the migration, so the redirect cannot become
+// a new enumeration oracle for firms created later.
+describe('firm public identifiers (RR-41)', () => {
+  it('gives every firm a random 128-bit slug and resolves only that slug', async () => {
+    expect(firmSlug).toMatch(/^[0-9a-f]{32}$/);
+    expect(await companySlug(await insertCompany('Second Firm'))).not.toBe(firmSlug);
+    expect(await firmIdForSlug(firmSlug)).toBe(firmId);
+    expect(await firmIdForSlug(String(firmId))).toBeNull();
+    expect(await firmIdForSlug(firmSlug.toUpperCase())).toBeNull();
+    expect(await firmIdForSlug('0'.repeat(32))).toBeNull();
+    expect(await publicJson('firm', String(firmId))).toBeNull();
+  });
+
+  it('keeps numeric ids off the directory, sitemap, picker and JSON surfaces', async () => {
+    const surfaces = JSON.stringify([
+      (await directoryEntries({ kind: 'firm' })).entries,
+      (await sitemapEntries()).filter(entry => entry.kind === 'firm'),
+      (await listingOptions()).filter(option => option.kind === 'firm'),
+      await publicJson('firm', firmSlug),
+    ]);
+    expect(surfaces).toContain(firmSlug);
+    expect(surfaces).not.toMatch(new RegExp(`"(key|id)":"?${firmId}"?[,}]`));
+  });
+
+  it('redirects a pre-migration id to its slug and nothing else', async () => {
+    const later = await insertCompany('Created Later');
+    await pool.query('INSERT INTO rr41_firm_legacy_ids (company_id) VALUES ($1)', [firmId]);
+    expect(await legacyFirmSlug(String(firmId))).toBe(firmSlug);
+    expect(await legacyFirmSlug(String(later))).toBeNull();
+    for (const bad of ['0', '-1', '1e3', ' 1', '9'.repeat(16), firmSlug]) expect(await legacyFirmSlug(bad)).toBeNull();
+
+    const call = (id: string) => firmApi(new Request(`http://rr.test/api/firm/${id}`), { params: Promise.resolve({ id }) });
+    const moved = await call(String(firmId));
+    expect(moved.status).toBe(301);
+    expect(moved.headers.get('location')).toBe(`http://rr.test/api/firm/${firmSlug}`);
+    expect((await call(String(later))).status).toBe(404);
+    const current = await call(firmSlug);
+    expect(current.status).toBe(200);
+    expect(await current.json()).toEqual({ slug: firmSlug, displayName: 'Synthetic Firm' });
   });
 });

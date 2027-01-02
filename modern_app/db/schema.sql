@@ -27,6 +27,12 @@ SET default_table_access_method = heap;
 -- Name: companies; Type: TABLE; Schema: public; Owner: -
 --
 
+-- RR-41: random 128-bit firm slug (see migrations/0009-rr41-firm-public-slug.sql).
+CREATE FUNCTION public.rr_random_slug() RETURNS text LANGUAGE sql VOLATILE AS $$
+  SELECT substr(a, 1, 12) || substr(a, 14, 3) || substr(a, 18, 15) || substr(b, 1, 2)
+  FROM (SELECT replace(gen_random_uuid()::text, '-', '') AS a, replace(gen_random_uuid()::text, '-', '') AS b) u
+$$;
+
 CREATE TABLE public.companies (
     id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
@@ -36,8 +42,12 @@ CREATE TABLE public.companies (
     sector character varying,
     size_bucket character varying,
     updated_at timestamp(6) without time zone NOT NULL,
-    website_url character varying
+    website_url character varying,
+    public_slug character varying DEFAULT public.rr_random_slug() NOT NULL,
+    CONSTRAINT companies_public_slug_format CHECK (((public_slug)::text ~ '^[0-9a-f]{32}$'::text))
 );
+
+CREATE UNIQUE INDEX companies_public_slug_idx ON public.companies (public_slug);
 
 
 --
@@ -1538,4 +1548,7 @@ ALTER TABLE ONLY public.experiences
 -- PostgreSQL database dump complete
 --
 
-
+-- RR-41: firm ids that were public before the slug migration; a fresh install has none.
+CREATE TABLE public.rr41_firm_legacy_ids (
+  company_id bigint PRIMARY KEY REFERENCES public.companies(id) ON DELETE CASCADE
+);

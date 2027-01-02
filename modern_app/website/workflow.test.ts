@@ -202,11 +202,11 @@ describe('RR-20 end-to-end synthetic workflow', () => {
       header,
       row('rr20-denied-reviewer-1', 'no-such-slug'),
       row('rr20-denied-moderator-1', slug),
-      row('rr20-denied-bulk', '99', 'firm'),
+      row('rr20-denied-bulk', '9'.repeat(32), 'firm'),
     ].join('\n'));
     expect(mixed.accepted).toBe(0);
     expect(mixed.rejected.map(rejected => rejected.reason)).toEqual([
-      'unknown recruiter "no-such-slug"', 'contributor is not a reviewer', 'unknown firm "99"',
+      'unknown recruiter "no-such-slug"', 'contributor is not a reviewer', `unknown firm "${'9'.repeat(32)}"`,
     ]);
     expect(OUTCOMES).toEqual(['hired', 'declined_offer', 'ghosted', 'still_interviewing']);
   });

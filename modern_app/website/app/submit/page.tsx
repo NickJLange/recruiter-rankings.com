@@ -56,7 +56,7 @@ export default async function Submit({ searchParams }: { searchParams: Promise<{
   if (kind === 'recruiter' && key) {
     // The subtitle needs the firm behind the recruiter ("Recruiter at 5L Labs"),
     // so the query joins companies — the same fields profileSubtitle reads.
-    const found = await pool.query(`SELECT r.id::int AS id, r.name, r.public_slug AS key, r.region, c.name AS company_name, c.id::int AS firm_id
+    const found = await pool.query(`SELECT r.id::int AS id, r.name, r.public_slug AS key, r.region, c.name AS company_name, c.public_slug AS firm_slug
       FROM recruiters r LEFT JOIN companies c ON c.id = r.company_id WHERE r.public_slug = $1`, [key]);
     if (found.rows[0]) {
       const row = found.rows[0] as Record<string, unknown>;
@@ -64,11 +64,11 @@ export default async function Submit({ searchParams }: { searchParams: Promise<{
         subtitle: profileSubtitle('Recruiter', {
           region: row.region ? String(row.region) : undefined,
           companyName: row.company_name ? String(row.company_name) : undefined,
-          firmId: row.firm_id ? Number(row.firm_id) : undefined,
+          firmSlug: row.firm_slug ? String(row.firm_slug) : undefined,
         }) };
     }
-  } else if (kind === 'firm' && /^[1-9]\d*$/.test(key)) {
-    const found = await pool.query('SELECT id::int AS id, name, region FROM companies WHERE id = $1', [Number(key)]);
+  } else if (kind === 'firm' && /^[0-9a-f]{32}$/.test(key)) {
+    const found = await pool.query('SELECT id::int AS id, name, region FROM companies WHERE public_slug = $1', [key]);
     if (found.rows[0]) {
       const row = found.rows[0] as Record<string, unknown>;
       target = { kind, key, name: String(row.name), id: Number(row.id),
@@ -78,7 +78,7 @@ export default async function Submit({ searchParams }: { searchParams: Promise<{
 
   if (!target) {
     const { rows } = await pool.query(`SELECT 'recruiter' AS kind, public_slug AS key, name, id::int AS id FROM recruiters WHERE public_slug IS NOT NULL
-      UNION ALL SELECT 'firm' AS kind, id::text AS key, name, id FROM companies ORDER BY name LIMIT 500`);
+      UNION ALL SELECT 'firm' AS kind, public_slug AS key, name, id FROM companies ORDER BY name LIMIT 500`);
     return <main className="profile">
       <Link className="back" href="/">← &nbsp; Back to directory</Link>
       {bannerText(query.error) && <div className="banner error">{bannerText(query.error)}</div>}

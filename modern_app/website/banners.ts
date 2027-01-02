@@ -10,7 +10,7 @@ import { CONTACT_MAX, MESSAGE_MAX } from './intake';
 export const GENERIC_BANNER = 'error';
 export const BANNERS: Readonly<Record<string, string>> = Object.freeze({
   [GENERIC_BANNER]: 'Something went wrong; please try again',
-  "firm-id-must-be-a-number": "firm id must be a number",
+  "firm-must-be-given-by-its-public-slug": "firm must be given by its public slug",
   "target-kind-must-be-recruiter-or-firm": "target_kind must be recruiter or firm",
   "unknown-contributor": "unknown contributor",
   "contributor-is-not-a-reviewer": "contributor is not a reviewer",
