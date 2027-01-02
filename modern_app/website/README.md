@@ -198,13 +198,17 @@ The start command deliberately runs no migrations: the service image carries
 no `psql`, and the seed snapshot is committed, versioned state. Schema
 extensions beyond the snapshot reach a preview database as operator steps
 against the preview database, exactly like the seed supplements (which also
-need `psql`): the committed snapshot predates migrations `0002`–`0007` (it
+need `psql`): the committed snapshot predates migrations `0002`–`0010` (it
 carries `0001`'s effect only), so a freshly seeded or reseeded preview needs the
 runbook's baseline-then-plain-migrate (docs/BACKUP-RESTORE.md §1) before the
 right-of-reply tables, `profile_claims.identity_provider` and
 `rr9_cleanup_state` exist — until then the in-app cleanup logs each hourly
-check as failed and the reply features are absent. The deployed preview's
-ledger is already at head (`0007`), so the migration step is a no-op there.
+check as failed and the reply features are absent. **Deploy order for RR-41 (0009–0010):** migrate the preview database first,
+then deploy. This branch's code needs `companies.public_slug` and fails without
+it, while main's code treats the rewritten slug values as opaque. Between the
+two steps, old 8-hex links 404, and a listing registered in that window keeps
+an 8-hex slug; re-run 0010's `INSERT … legacy` and `UPDATE` after the deploy to
+upgrade it.
 
 ## Demo walkthrough
 

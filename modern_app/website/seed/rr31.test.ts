@@ -338,6 +338,19 @@ describe('applying the supplement (fixture integrity)', () => {
     }
   });
 
+  it('lands beside a same-named walkthrough listing at 5L Labs without adopting it (RR-41)', async () => {
+    // A sign-up can register its own "Tomas Zhang" under a firm named 5L Labs; the
+    // fixture must still apply and must never mistake that row for its own.
+    const firm = await pool.query(`INSERT INTO companies (name, created_at, updated_at) VALUES ('5L Labs', now(), now()) RETURNING id`);
+    const walkthrough = await pool.query(`INSERT INTO recruiters (name, public_slug, company_id, created_at, updated_at)
+      VALUES ('Tomas Zhang', $1, $2, now(), now()) RETURNING id::int AS id`, ['b'.repeat(32), firm.rows[0].id]);
+    await applySupplement();
+    const fixtureRow = (await pool.query(`SELECT recruiter_id::int AS id FROM rr41_recruiter_legacy_slugs WHERE legacy_slug = '52A99B26'`)).rows[0];
+    expect(fixtureRow.id).not.toBe(walkthrough.rows[0].id);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM rr41_recruiter_legacy_slugs WHERE recruiter_id = $1`, [walkthrough.rows[0].id])).rows[0].n).toBe(0);
+    expect((await pool.query(`SELECT count(*)::int AS n FROM recruiters WHERE name = 'Tomas Zhang'`)).rows[0].n).toBe(2);
+  });
+
   it('lands nothing at all when the roster collides mid-flight', async () => {
     // A legacy-handle collision fails the fixture's handle insert — after the firm
     // and recruiter inserts already ran — so the whole transaction must roll back.

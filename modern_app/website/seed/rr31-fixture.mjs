@@ -51,6 +51,11 @@ export async function ensureRr31Fixture(client) {
     const behind = [];
     if (!head.rows[0].identity_provider) behind.push('profile_claims.identity_provider is missing (migration 0005)');
     if (!head.rows[0].expectation_management) behind.push('rr8_metrics still holds timeline_management rows (migration 0007)');
+    // RR-41: the fixture mints slugs with rr_random_slug() (0009) and records its
+    // handles in rr41_recruiter_legacy_slugs (0010).
+    const rr41 = await client.query(`SELECT to_regclass('public.rr41_recruiter_legacy_slugs') IS NOT NULL
+      AND to_regprocedure('public.rr_random_slug()') IS NOT NULL AS ok`);
+    if (!rr41.rows[0].ok) behind.push('rr41_recruiter_legacy_slugs or rr_random_slug() is missing (migrations 0009-0010)');
     // The two data checks cannot prove 0007 ran: a store paused at ledger 0006
     // with its timeline rows deleted passes both, takes the fixture, and then
     // bricks the migrate the runbook prescribes — 0007 would refuse the rows
@@ -60,9 +65,10 @@ export async function ensureRr31Fixture(client) {
     // only witnesses.
     if (shape.rows[0].ledger) {
       const ledger = await client.query(`SELECT EXISTS (SELECT 1 FROM public.rr_schema_migrations
-        WHERE name = '0007-rr26-expectation-management.sql') AS at_head`);
+        WHERE name = '0007-rr26-expectation-management.sql')
+        AND EXISTS (SELECT 1 FROM public.rr_schema_migrations WHERE name = '0010-rr41-recruiter-public-slug.sql') AS at_head`);
       if (!ledger.rows[0].at_head) {
-        behind.push('rr_schema_migrations does not record 0007-rr26-expectation-management.sql (migration 0007)');
+        behind.push('rr_schema_migrations does not record 0007 and 0010 (migrations 0007, 0010)');
       }
     }
     if (behind.length > 0) {

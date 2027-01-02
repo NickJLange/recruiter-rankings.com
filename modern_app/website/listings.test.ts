@@ -653,10 +653,10 @@ describe('firm public identifiers (RR-41)', () => {
     expect(await legacyFirmSlug(String(later))).toBeNull();
     for (const bad of ['0', '-1', '1e3', ' 1', '9'.repeat(16), firmSlug]) expect(await legacyFirmSlug(bad)).toBeNull();
 
-    const call = (id: string) => firmApi(new Request(`http://rr.test/api/firm/${id}`), { params: Promise.resolve({ id }) });
+    const call = (id: string) => firmApi(new Request(`http://0.0.0.0:3103/api/firm/${id}`, { headers: { host: 'rr.example.com', 'x-forwarded-host': 'rr.example.com' } }), { params: Promise.resolve({ id }) });
     const moved = await call(String(firmId));
     expect(moved.status).toBe(301);
-    expect(moved.headers.get('location')).toBe(`http://rr.test/api/firm/${firmSlug}`);
+    expect(moved.headers.get('location')).toBe(`/api/firm/${firmSlug}`);
     expect((await call(String(later))).status).toBe(404);
     const current = await call(firmSlug);
     expect(current.status).toBe(200);
@@ -674,10 +674,10 @@ describe('recruiter legacy slugs (RR-41)', () => {
     expect(await legacyRecruiterSlug('766a8689')).toBeNull();
     expect(await legacyRecruiterSlug('2F684B7B')).toBeNull();
 
-    const call = (slug: string) => recruiterApi(new Request(`http://rr.test/api/recruiter/${slug}`), { params: Promise.resolve({ slug }) });
+    const call = (slug: string) => recruiterApi(new Request(`http://0.0.0.0:3103/api/recruiter/${slug}`, { headers: { host: 'rr.example.com', 'x-forwarded-host': 'rr.example.com' } }), { params: Promise.resolve({ slug }) });
     const moved = await call('766A8689');
     expect(moved.status).toBe(301);
-    expect(moved.headers.get('location')).toBe(`http://rr.test/api/recruiter/${current}`);
+    expect(moved.headers.get('location')).toBe(`/api/recruiter/${current}`);
     expect((await call('2F684B7B')).status).toBe(404);
     expect((await call(current)).status).toBe(200);
   });

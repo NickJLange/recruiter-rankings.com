@@ -101,27 +101,25 @@ WHERE lower(name) = '5l labs' AND (region IS NULL OR size_bucket IS NULL);
 CREATE TEMP TABLE rr31_firm ON COMMIT DROP AS
 SELECT id::bigint AS firm_id FROM companies WHERE lower(name) = '5l labs' LIMIT 1;
 
--- The four fixture recruiters, all APAC, at 5L Labs.
-INSERT INTO recruiters (name, public_slug, company_id, region, created_at, updated_at)
-SELECT t.name, rr_random_slug(), f.firm_id, 'APAC', '2026-09-15 09:00:00', '2026-09-15 09:00:00'
+-- The four fixture recruiters, all APAC, at 5L Labs. RR-41: each slug is minted
+-- first, and the rows are re-found by that slug, which is exact and unique, so a
+-- same-named walkthrough listing can never be mistaken for a fixture row.
+CREATE TEMP TABLE rr31_minted ON COMMIT DROP AS
+SELECT t.n, t.name, t.slug, rr_random_slug() AS minted
 FROM (VALUES
   (1, 'Nick Fang', '766A8689'),
   (2, 'Tomas Zhang', '52A99B26'),
   (3, 'Elena Bhatt', 'F34D2265'),
   (4, 'Tomas Bhatt', '4394AE21')
-) AS t(n, name, slug)
-CROSS JOIN rr31_firm f;
+) AS t(n, name, slug);
+
+INSERT INTO recruiters (name, public_slug, company_id, region, created_at, updated_at)
+SELECT m.name, m.minted, f.firm_id, 'APAC', '2026-09-15 09:00:00', '2026-09-15 09:00:00'
+FROM rr31_minted m CROSS JOIN rr31_firm f ORDER BY m.n;
 
 CREATE TEMP TABLE rr31_recruiters ON COMMIT DROP AS
-SELECT t.n, t.name, t.slug, r.id::bigint AS recruiter_id
-FROM (VALUES
-  (1, 'Nick Fang', '766A8689'),
-  (2, 'Tomas Zhang', '52A99B26'),
-  (3, 'Elena Bhatt', 'F34D2265'),
-  (4, 'Tomas Bhatt', '4394AE21')
-) AS t(n, name, slug)
-JOIN rr31_firm f ON true
-JOIN recruiters r ON r.name = t.name AND r.company_id = f.firm_id;
+SELECT m.n, m.name, m.slug, r.id::bigint AS recruiter_id
+FROM rr31_minted m JOIN recruiters r ON r.public_slug = m.minted;
 
 -- RR-41: the legacy handles resolve to the minted slugs.
 INSERT INTO rr41_recruiter_legacy_slugs (legacy_slug, recruiter_id)
